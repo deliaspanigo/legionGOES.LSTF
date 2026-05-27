@@ -1,0 +1,259 @@
+# ==============================================================================
+# .Rprofile - LegionGOES subapp portable environment
+# Sin creación de carpetas de datos
+# Las carpetas LEGION_* deben venir definidas por la app principal
+# ==============================================================================
+
+local({
+  
+  # ---------------------------------------------------------------------------
+  # OS helpers
+  # ---------------------------------------------------------------------------
+  
+  get_os_info <- function() {
+    
+    sys <- Sys.info()
+    
+    os_name <- unname(sys[["sysname"]])
+    os_release <- unname(sys[["release"]])
+    os_version <- unname(sys[["version"]])
+    machine <- unname(sys[["machine"]])
+    nodename <- unname(sys[["nodename"]])
+    user <- unname(sys[["user"]])
+    
+    os_family <- switch(
+      os_name,
+      "Windows" = "windows",
+      "Linux"   = "linux",
+      "Darwin"  = "macos",
+      "unknown"
+    )
+    
+    architecture <- R.version$arch
+    
+    is_64bit <- grepl("64", machine, ignore.case = TRUE) ||
+      grepl("64", architecture, ignore.case = TRUE)
+    
+    list(
+      family = os_family,
+      name = os_name,
+      release = os_release,
+      version = os_version,
+      machine = machine,
+      architecture = architecture,
+      nodename = nodename,
+      user = user,
+      is_windows = os_family == "windows",
+      is_linux = os_family == "linux",
+      is_macos = os_family == "macos",
+      is_64bit = is_64bit,
+      platform_os_type = .Platform$OS.type,
+      platform_file_sep = .Platform$file.sep,
+      platform_path_sep = .Platform$path.sep,
+      r_platform = R.version$platform,
+      r_arch = R.version$arch
+    )
+  }
+  
+  print_os_info <- function() {
+    
+    os <- get_os_info()
+    
+    cat("--------------------------------------------------------\n")
+    cat("🖥️  Operating System\n")
+    cat("--------------------------------------------------------\n")
+    cat("OS Family:     ", os$family, "\n", sep = "")
+    cat("OS Name:       ", os$name, "\n", sep = "")
+    cat("OS Release:    ", os$release, "\n", sep = "")
+    cat("OS Version:    ", os$version, "\n", sep = "")
+    cat("Machine:       ", os$machine, "\n", sep = "")
+    cat("Architecture:  ", os$architecture, "\n", sep = "")
+    cat("64-bit:        ", os$is_64bit, "\n", sep = "")
+    cat("Node Name:     ", os$nodename, "\n", sep = "")
+    cat("User:          ", os$user, "\n", sep = "")
+    cat("Platform Type: ", os$platform_os_type, "\n", sep = "")
+    cat("File Sep:      ", os$platform_file_sep, "\n", sep = "")
+    cat("Path Sep:      ", os$platform_path_sep, "\n", sep = "")
+    cat("R Platform:    ", os$r_platform, "\n", sep = "")
+    cat("R Arch:        ", os$r_arch, "\n", sep = "")
+    cat("--------------------------------------------------------\n")
+  }
+  
+  # ---------------------------------------------------------------------------
+  # App paths: R portable + R-Library
+  # ---------------------------------------------------------------------------
+  
+  r_home <- normalizePath(R.home(), winslash = "/", mustWork = FALSE)
+  
+  # Si R.home() es:
+  # .../f01_installer_legion/App/R-Portable
+  #
+  # app_folder será:
+  # .../f01_installer_legion/App
+  
+  app_folder <- dirname(r_home)
+  
+  portable_lib <- file.path(app_folder, "R-Library")
+  portable_r_lib <- file.path(app_folder, "R-Portable", "library")
+  
+  dir.create(portable_lib, recursive = TRUE, showWarnings = FALSE)
+  
+  .libPaths(c(
+    portable_lib,
+    portable_r_lib
+  ))
+  
+  my_wd <- getwd()
+  
+  Sys.setenv(
+    R_LIBS_USER = portable_lib
+  )
+  
+  # ---------------------------------------------------------------------------
+  # Fixed repository
+  # ---------------------------------------------------------------------------
+  
+  options(
+    repos = c(
+      CRAN = "https://packagemanager.posit.co/cran/2026-03-01"
+    )
+  )
+  
+  # ---------------------------------------------------------------------------
+  # Fixed repository
+  # ---------------------------------------------------------------------------
+  str_software_dir <- dirname(r_home)
+  str_python_exe_file_path  <- file.path(str_software_dir, "Python-Portable", "Python312", "python.exe")
+  str_python_exe_file_path  <- normalizePath(str_python_exe_file_path, winslash = "/", mustWork = FALSE)
+  
+  # ---------------------------------------------------------------------------
+  # Python portable helpers
+  # ---------------------------------------------------------------------------
+  
+  get_python_info <- function(python_exe) {
+    
+    python_exists <- file.exists(python_exe)
+    
+    out <- list(
+      exe_path = python_exe,
+      exists = python_exists,
+      version = NA_character_,
+      sys_executable = NA_character_,
+      architecture = NA_character_,
+      error = NA_character_
+    )
+    
+    if (!python_exists) {
+      out$error <- "Python executable not found"
+      return(out)
+    }
+    
+    # En Windows, system2(command, args = c("-c", "...")) puede fallar
+    # por quoting cuando el código contiene espacios, comillas o punto y coma.
+    # Por eso usamos un script temporal .py.
+    tmp_py <- tempfile(pattern = "legion_python_info_", fileext = ".py")
+    
+    py_lines <- c(
+      "import sys",
+      "import platform",
+      "print(sys.version.replace(chr(10), ' '))",
+      "print(sys.executable)",
+      "print(platform.architecture()[0])"
+    )
+    
+    writeLines(py_lines, con = tmp_py, useBytes = TRUE)
+    
+    res <- tryCatch(
+      {
+        system2(
+          command = python_exe,
+          args = shQuote(tmp_py),
+          stdout = TRUE,
+          stderr = TRUE
+        )
+      },
+      warning = function(w) {
+        structure(conditionMessage(w), class = "python_info_warning")
+      },
+      error = function(e) {
+        structure(conditionMessage(e), class = "python_info_error")
+      },
+      finally = {
+        if (file.exists(tmp_py)) {
+          unlink(tmp_py)
+        }
+      }
+    )
+    
+    if (inherits(res, "python_info_warning") || inherits(res, "python_info_error")) {
+      out$error <- as.character(res)
+      return(out)
+    }
+    
+    # Si Python devolvió un código de error, system2 agrega attr(status).
+    status <- attr(res, "status")
+    
+    if (!is.null(status) && !is.na(status) && status != 0) {
+      out$error <- paste(res, collapse = "\n")
+      return(out)
+    }
+    
+    if (length(res) >= 1) out$version <- res[[1]]
+    if (length(res) >= 2) out$sys_executable <- normalizePath(res[[2]], winslash = "/", mustWork = FALSE)
+    if (length(res) >= 3) out$architecture <- res[[3]]
+    
+    out
+  }
+  
+  print_python_info <- function(python_exe) {
+    
+    py <- get_python_info(python_exe)
+    
+    cat("--------------------------------------------------------\n")
+    cat("🐍 Python Portable\n")
+    cat("--------------------------------------------------------\n")
+    cat("Python EXE Path:    ", py$exe_path, "\n", sep = "")
+    cat("Python EXE Exists:  ", py$exists, "\n", sep = "")
+    cat("Python Version:     ", py$version, "\n", sep = "")
+    cat("sys.executable:     ", py$sys_executable, "\n", sep = "")
+    cat("Python Arch:        ", py$architecture, "\n", sep = "")
+    
+    if (!is.na(py$error)) {
+      cat("Python Error:       ", py$error, "\n", sep = "")
+    }
+    
+    cat("--------------------------------------------------------\n")
+  }
+  
+  
+  # ---------------------------------------------------------------------------
+  # Startup log
+  # ---------------------------------------------------------------------------
+  
+  
+  cat("\n========================================================\n")
+  cat("🚀 LegionGOES.download - Subapp Environment Initialized\n")
+  cat("========================================================\n")
+  cat("Status:     ✅ PORTABLE SUBAPP MODE\n")
+  cat("R Version:  ", R.version.string, "\n", sep = "")
+  cat("R Home:     ", r_home, "\n", sep = "")
+  cat("App Folder: ", app_folder, "\n", sep = "")
+  cat("Work Dir:   ", my_wd, "\n", sep = "")
+  cat("UTC Time:   ", format(Sys.time(), tz = "UTC", usetz = TRUE), "\n", sep = "")
+  cat("Local Time: ", format(Sys.time(), usetz = TRUE), "\n", sep = "")
+  cat("Repo:       ", getOption("repos")[["CRAN"]], "\n", sep = "")
+  
+  cat("--------------------------------------------------------\n")
+  cat("📦 R Libraries\n")
+  cat("--------------------------------------------------------\n")
+  cat("Portable Lib:   ", portable_lib, "\n", sep = "")
+  cat("R Base Lib:     ", portable_r_lib, "\n", sep = "")
+  cat("LibPaths:\n")
+  print(.libPaths())
+  
+  
+  print_os_info()
+  
+  print_python_info(str_python_exe_file_path)
+  
+})
