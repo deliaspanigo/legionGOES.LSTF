@@ -1019,7 +1019,8 @@ add_base_layer_to_map <- function(m, projection, base_id) {
           options = WMSTileOptions(
             format = "image/png",
             transparent = FALSE,
-            version = "1.1.1"
+            version = "1.1.1",
+            noWrap = TRUE
           )
         )
 
@@ -1037,7 +1038,8 @@ add_base_layer_to_map <- function(m, projection, base_id) {
           options = WMSTileOptions(
             format = layer_info$format,
             transparent = layer_info$transparent,
-            version = "1.1.1"
+            version = "1.1.1",
+            noWrap = TRUE
           )
         )
     }
@@ -3542,9 +3544,53 @@ mod_goes_lstf_06_python_ui <- function(
           max-height: 58px !important;
           padding: 7px 12px;
           display: grid;
-          grid-template-columns: minmax(260px, 2fr) minmax(150px, 0.70fr) minmax(72px, 0.32fr) minmax(72px, 0.32fr) minmax(92px, 0.36fr) 162px;
+          grid-template-columns: minmax(370px, 2.65fr) minmax(145px, 0.72fr) minmax(68px, 0.30fr) minmax(68px, 0.30fr) minmax(86px, 0.34fr) 148px;
           gap: 8px;
           align-items: center;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-scene-header-file-band {
+          min-width: 0;
+          display: grid;
+          grid-template-rows: auto auto;
+          gap: 2px;
+          align-items: center;
+          overflow: hidden;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-scene-header-file-label {
+          color: rgba(155, 244, 255, 0.86);
+          font-size: 9px;
+          font-weight: 950;
+          text-transform: uppercase;
+          letter-spacing: 0.06em;
+          line-height: 1.1;
+          white-space: nowrap;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-scene-header-file-value {
+          color: #ffffff;
+          font-family: Consolas, 'Courier New', monospace;
+          font-size: 11px;
+          font-weight: 950;
+          line-height: 1.15;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          min-width: 0;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-scene-header-field-file {
+          min-width: 0;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-scene-header-field-file .lstf-scene-header-value {
+          display: block;
+          width: 100%;
+          max-width: 100%;
+          font-family: Consolas, 'Courier New', monospace;
+          font-size: 11px;
+          letter-spacing: -0.02em;
         }
 
         #", ns("goes_lstf_app"), " .lstf-scene-header-nav {
@@ -6781,6 +6827,9 @@ mod_goes_lstf_06_python_ui <- function(
           var id = el.id || ('lstf_map_' + Object.keys(window.LSTF_LEAFLET_REGISTRY_", js_id, ").length);
           var projection = data && data.projection ? data.projection : (map.lstfProjection || 'wgs84');
 
+          // Immutable identity of this Leaflet map instance.
+          // This must not be overwritten by later PNG overlay changes.
+          map.lstfMapProjection = projection;
           map.lstfProjection = projection;
           map.lstfViewIndex = data && data.viewIndex ? data.viewIndex : null;
           map.lstfShowLstf = !(data && data.visible === false);
@@ -6808,7 +6857,7 @@ mod_goes_lstf_06_python_ui <- function(
                   map.lstfLastUserView = {
                     center: [c.lat, c.lng],
                     zoom: z,
-                    projection: map.lstfProjection
+                    projection: map.lstfMapProjection || map.lstfProjection
                   };
                 }
               } catch(e) {}
@@ -6909,7 +6958,7 @@ mod_goes_lstf_06_python_ui <- function(
             if (!item || !item.map) return;
 
             var map = item.map;
-            var projection = map.lstfProjection || item.projection || 'unknown';
+            var projection = item.projection || map.lstfMapProjection || map.lstfProjection || 'unknown';
             var key = lstf_mapStableKey_", js_id, "(item, projection);
             var view = lstf_captureCurrentMapView_", js_id, "(map, projection);
 
@@ -6931,7 +6980,7 @@ mod_goes_lstf_06_python_ui <- function(
             if (!item || !item.map) return;
 
             var map = item.map;
-            var projection = map.lstfProjection || item.projection || 'unknown';
+            var projection = item.projection || map.lstfMapProjection || map.lstfProjection || 'unknown';
             var key = map.lstfFreezeViewKey || lstf_mapStableKey_", js_id, "(item, projection);
             var view = map.lstfFrozenView || item.frozenView || lstf_readMapViewState_", js_id, "(key);
 
@@ -7076,23 +7125,48 @@ mod_goes_lstf_06_python_ui <- function(
             return false;
           }
 
-          var projection = message.targetProjection || map.lstfProjection || message.projection || 'wgs84';
-          var url = lstf_urlForProjection_", js_id, "(projection, message);
+          var projection = message.targetProjection || map.lstfMapProjection || map.lstfProjection || message.projection || 'wgs84';
+
+          // IMPORTANT:
+          // Prefer the URL/bounds already selected for this concrete map instance by
+          // lstf_updateAllRegisteredMaps(). Do not infer from global message state
+          // unless no per-map values were provided.
+          var url = message.url || lstf_urlForProjection_", js_id, "(projection, message);
           var visible = message.visible !== false;
-          var rawBounds = lstf_boundsForProjection_", js_id, "(projection, message);
+          var rawBounds = message.bounds || lstf_boundsForProjection_", js_id, "(projection, message);
+
+          // Absolute safety: WGS84 overlays must never receive GOES/native square
+          // bounds. If WGS84 becomes square after Next/Previous, this is the most
+          // important guardrail.
+          if (projection === 'wgs84') {
+            rawBounds = [[-90, -180], [90, 180]];
+          }
+
           var imageBounds = lstf_asBounds_", js_id, "(rawBounds);
           var nextBoundsKey = lstf_boundsKey_", js_id, "(rawBounds);
+
+          if (projection === 'wgs84') {
+            try {
+              console.log(
+                'LSTF WGS84 overlay bounds/projection:',
+                {
+                  projection: projection,
+                  mapProjection: map.lstfMapProjection,
+                  rawBounds: rawBounds,
+                  boundsKey: nextBoundsKey,
+                  url: url
+                }
+              );
+
+              if (url && String(url).toLowerCase().indexOf('wgs84') < 0) {
+                console.warn('LSTF WGS84 map received a URL that does not look like a WGS84 PNG:', url);
+              }
+            } catch(e) {}
+          }
 
           if (!imageBounds) {
             return false;
           }
-
-          map.lstfProjection = projection;
-          map.lstfUrl = url;
-          map.lstfBounds = rawBounds;
-          map.lstfBoundsKey = nextBoundsKey;
-          map.lstfNrow = message.nrow;
-          map.lstfNcol = message.ncol;
 
           if (!map.getPane('pngPane')) {
             map.createPane('pngPane');
@@ -7104,13 +7178,109 @@ mod_goes_lstf_06_python_ui <- function(
             map.getPane('refPane').style.zIndex = 650;
           }
 
+          enforceWgs84SingleWorld();
+
           var keepCenter = null;
           var keepZoom = null;
+          var frozenView = map.lstfFrozenView || null;
 
           try {
             keepCenter = map.getCenter();
             keepZoom = map.getZoom();
           } catch(e) {}
+
+          function enforceWgs84SingleWorld() {
+            if (projection !== 'wgs84') {
+              return;
+            }
+
+            try {
+              var wgsBounds = L.latLngBounds(
+                L.latLng(-90, -180),
+                L.latLng(90, 180)
+              );
+
+              map.options.worldCopyJump = false;
+              map.options.continuousWorld = false;
+              map.options.maxBoundsViscosity = 1.0;
+              map.setMaxBounds(wgsBounds);
+
+              if (map.options && map.options.crs) {
+                try { map.options.crs.wrapLng = undefined; } catch(e) {}
+                try { map.options.crs.wrapLat = undefined; } catch(e) {}
+              }
+
+              map.eachLayer(function(layer) {
+                try {
+                  if (layer && layer.options) {
+                    layer.options.noWrap = true;
+                    layer.options.continuousWorld = false;
+                    layer.options.worldCopyJump = false;
+                  }
+                } catch(e) {}
+              });
+            } catch(e) {}
+          }
+
+          function beginProgrammatic() {
+            try {
+              map.lstfProgrammaticViewChange = true;
+            } catch(e) {}
+          }
+
+          function endProgrammatic(delay) {
+            delay = typeof delay === 'number' ? delay : 350;
+
+            window.setTimeout(function() {
+              if (!window.LSTF_SERIES_CAPTURE_ACTIVE_", js_id, ") {
+                try {
+                  map.lstfProgrammaticViewChange = false;
+                } catch(e) {}
+              }
+            }, delay);
+          }
+
+          function restoreViewSoft() {
+            try {
+              beginProgrammatic();
+
+              if (frozenView && frozenView.center && frozenView.center.length === 2) {
+                map.setView(
+                  L.latLng(Number(frozenView.center[0]), Number(frozenView.center[1])),
+                  Number(frozenView.zoom),
+                  {animate: false, pan: false, reset: false}
+                );
+              } else if (keepCenter && typeof keepZoom === 'number' && isFinite(keepZoom)) {
+                map.setView(keepCenter, keepZoom, {
+                  animate: false,
+                  pan: false,
+                  reset: false
+                });
+              }
+            } catch(e) {}
+          }
+
+          function clearLstfOverlayState() {
+            // Clear all custom state used by previous overlay-update experiments.
+            // WGS84 and GOES original must behave as if each frame were a first
+            // clean imageOverlay added to an already-existing Leaflet map.
+            try { map.lstfOverlayProjection = null; } catch(e) {}
+            try { map.lstfOverlayBoundsKey = null; } catch(e) {}
+            try { map.lstfStableOverlayGeometry = null; } catch(e) {}
+            try { map.lstfStableOverlayGeometryReason = null; } catch(e) {}
+            try { map.lstfStableOverlayGeometrySavedAt = null; } catch(e) {}
+            try { map.lstfCurrentImageUrl = null; } catch(e) {}
+            try { map.lstfSwapSeq = (map.lstfSwapSeq || 0) + 1; } catch(e) {}
+          }
+
+          // Keep map.lstfProjection/map.lstfMapProjection as the immutable map CRS identity.
+          // Store the current PNG overlay projection separately.
+          map.lstfOverlayActiveProjection = projection;
+          map.lstfUrl = url;
+          map.lstfBounds = rawBounds;
+          map.lstfBoundsKey = nextBoundsKey;
+          map.lstfNrow = message.nrow;
+          map.lstfNcol = message.ncol;
 
           if (!visible || !url) {
             if (map.lstfOverlay) {
@@ -7118,6 +7288,8 @@ mod_goes_lstf_06_python_ui <- function(
               map.lstfOverlay = null;
             }
 
+            clearLstfOverlayState();
+            endProgrammatic(100);
             return true;
           }
 
@@ -7127,97 +7299,190 @@ mod_goes_lstf_06_python_ui <- function(
             map.lstfOverlayBoundsKey === nextBoundsKey
           );
 
-          function updateExistingOverlayStable() {
-            if (!sameOverlayGeometry || typeof map.lstfOverlay.setUrl !== 'function') {
+          function updateMercatorFast() {
+            if (projection !== 'mercator') {
+              return false;
+            }
+
+            if (!sameOverlayGeometry || !map.lstfOverlay || typeof map.lstfOverlay.setUrl !== 'function') {
               return false;
             }
 
             try {
+              beginProgrammatic();
+
               var overlay = map.lstfOverlay;
 
               if (typeof overlay.once === 'function') {
                 overlay.once('load', function() {
-                  lstf_stabilizeOverlay_", js_id, "(map, overlay, imageBounds, keepCenter, keepZoom, projection);
+                  try { overlay.setOpacity(1); } catch(e) {}
+                  restoreViewSoft();
+                  endProgrammatic(250);
                 });
               }
 
-              overlay.setBounds(imageBounds);
               overlay.setUrl(url);
-              overlay.setOpacity(1);
+              map.lstfCurrentImageUrl = url;
               map.lstfUrl = url;
 
-              lstf_stabilizeOverlay_", js_id, "(map, overlay, imageBounds, keepCenter, keepZoom, projection);
+              restoreViewSoft();
+              endProgrammatic(300);
+
+              try {
+                console.log('LSTF Mercator fast setUrl overlay update:', url);
+              } catch(e) {}
+
               return true;
             } catch(e) {
-              console.warn('Could not update existing LSTF overlay URL. Recreating overlay.', e);
+              try { map.lstfProgrammaticViewChange = false; } catch(ee) {}
+              console.warn('Mercator fast overlay update failed. Falling back to hard overlay refresh.', e);
               return false;
             }
           }
 
-          // Mercator behaves well with immediate setUrl. WGS84 and GOES original
-          // need an extra ready/stabilization pass because Leaflet may still be
-          // recalculating the CRS transform or container size.
-          if (projection === 'mercator') {
-            if (updateExistingOverlayStable()) {
-              return true;
-            }
-          } else if (sameOverlayGeometry) {
-            lstf_whenMapReadyForOverlay_", js_id, "(map, function() {
-              updateExistingOverlayStable();
-            }, 0);
-            return true;
-          }
+          function hardRefreshOnlyImageOverlay() {
+            // Main path for WGS84 and GOES original.
+            //
+            // Important:
+            // - The Leaflet map is NOT rebuilt.
+            // - The base map is NOT rebuilt.
+            // - The previous LSTF overlay custom state is fully cleared.
+            // - A fresh L.imageOverlay is created for this frame.
+            // - No DOM geometry cache is reused.
+            // - No direct <img src> swap is used.
+            // - No setBounds() is called after creation.
+            //
+            // This intentionally mimics the behavior that works when the user changes
+            // projection and comes back: a clean first overlay on a map that already
+            // has the correct CRS, panes, center and zoom.
+            beginProgrammatic();
 
-          lstf_whenMapReadyForOverlay_", js_id, "(map, function() {
             var oldOverlay = map.lstfOverlay || null;
+            clearLstfOverlayState();
 
-            var overlay = L.imageOverlay(
-              url,
-              imageBounds,
-              {
-                opacity: 0,
-                interactive: false,
-                pane: 'pngPane'
+            // For WGS84 and GOES original, behave as much as possible like the first
+            // successful overlay: remove the old LSTF overlay before creating the new one.
+            // This avoids Leaflet retaining any old image-layer transform/state.
+            if (oldOverlay && projection !== 'mercator') {
+              try { map.removeLayer(oldOverlay); } catch(e) {}
+              oldOverlay = null;
+            }
+
+            map.lstfOverlay = null;
+
+            var overlay = null;
+
+            try {
+              overlay = L.imageOverlay(
+                url,
+                imageBounds,
+                {
+                  opacity: 0,
+                  interactive: false,
+                  pane: 'pngPane'
+                }
+              );
+            } catch(e) {
+              console.error('Could not create fresh LSTF imageOverlay:', projection, url, e);
+              if (oldOverlay) {
+                map.lstfOverlay = oldOverlay;
               }
-            );
+              endProgrammatic(150);
+              return false;
+            }
 
             overlay.on('load', function() {
               try {
-                overlay.setOpacity(1);
-                overlay.setBounds(imageBounds);
-                map.lstfOverlay = overlay;
-                map.lstfOverlayProjection = projection;
-                map.lstfOverlayBoundsKey = nextBoundsKey;
+                window.requestAnimationFrame(function() {
+                  window.requestAnimationFrame(function() {
+                    try {
+                      // Only restore the map view. Do not touch overlay geometry.
+                      restoreViewSoft();
 
-                lstf_stabilizeOverlay_", js_id, "(map, overlay, imageBounds, keepCenter, keepZoom, projection);
+                      overlay.setOpacity(1);
 
-                if (oldOverlay && oldOverlay !== overlay) {
-                  window.setTimeout(function() {
-                    try { map.removeLayer(oldOverlay); } catch(e) {}
-                  }, 160);
-                }
-              } catch(e) {}
+                      map.lstfOverlay = overlay;
+                      map.lstfOverlayProjection = projection;
+                      map.lstfOverlayBoundsKey = nextBoundsKey;
+                      map.lstfCurrentImageUrl = url;
+                      map.lstfUrl = url;
 
-              console.log('LSTF overlay loaded/stabilized:', projection, url);
+                      if (oldOverlay && oldOverlay !== overlay) {
+                        window.setTimeout(function() {
+                          try { map.removeLayer(oldOverlay); } catch(e) {}
+                        }, 80);
+                      }
+
+                      try {
+                        console.log('LSTF hard-refreshed only imageOverlay:', projection, url);
+                      } catch(e) {}
+
+                      endProgrammatic(projection === 'mercator' ? 250 : 450);
+                    } catch(e) {
+                      console.error('Error while revealing fresh LSTF imageOverlay:', projection, url, e);
+                      endProgrammatic(150);
+                    }
+                  });
+                });
+              } catch(e) {
+                endProgrammatic(150);
+              }
             });
 
             overlay.on('error', function(e) {
-              console.error('Error loading LSTF:', url, e);
+              console.error('Error loading fresh LSTF imageOverlay:', projection, url, e);
+
+              try {
+                if (overlay) {
+                  map.removeLayer(overlay);
+                }
+              } catch(ee) {}
+
+              if (oldOverlay) {
+                try {
+                  map.lstfOverlay = oldOverlay;
+                  map.lstfOverlayProjection = projection;
+                  map.lstfOverlayBoundsKey = nextBoundsKey;
+                } catch(ee) {}
+              }
+
+              endProgrammatic(150);
             });
 
             try {
+              // Add the new overlay without removing the old one yet.
+              // Leaflet computes the overlay placement from the same clean path as
+              // the first successful overlay.
               overlay.addTo(map);
-              map.lstfOverlay = overlay;
-              map.lstfOverlayProjection = projection;
-              map.lstfOverlayBoundsKey = nextBoundsKey;
-              lstf_stabilizeOverlay_", js_id, "(map, overlay, imageBounds, keepCenter, keepZoom, projection);
+              restoreViewSoft();
             } catch(e) {
-              console.error('Could not add LSTF overlay:', e);
-            }
-          }, 0);
+              console.error('Could not add fresh LSTF imageOverlay:', projection, url, e);
 
-          return true;
+              try {
+                if (overlay) {
+                  map.removeLayer(overlay);
+                }
+              } catch(ee) {}
+
+              if (oldOverlay) {
+                map.lstfOverlay = oldOverlay;
+              }
+
+              endProgrammatic(150);
+              return false;
+            }
+
+            return true;
+          }
+
+          if (updateMercatorFast()) {
+            return true;
+          }
+
+          // WGS84 and GOES original, plus Mercator fallback.
+          return hardRefreshOnlyImageOverlay();
         }
+
 
 
         function lstf_updateAllRegisteredMaps_", js_id, "(message) {
@@ -7230,19 +7495,71 @@ mod_goes_lstf_06_python_ui <- function(
             if (!item || !item.map) return;
 
             var map = item.map;
-            var projection = map.lstfProjection || item.projection || message.projection || 'wgs84';
-            if (message.stableRebuildNonMercator === true) {
-              // All map projections are rebuilt by Shiny after a short delay.
-              // Avoid racing an overlay-only update against the widget rebuild.
+            var projection = item.projection || map.lstfMapProjection || map.lstfProjection || message.projection || 'wgs84';
+
+            // Re-lock the map identity before each overlay update.
+            // If any previous path accidentally changed map.lstfProjection, this brings
+            // WGS84 back to the real WGS84 map mode before choosing bounds/URL.
+            try {
+              map.lstfMapProjection = projection;
+              map.lstfProjection = projection;
+            } catch(e) {}
+            if (message.forceLeafletRebuild === true) {
+              // Explicit fallback only. Normal image changes must update the overlay
+              // without reconstructing the Leaflet widget.
               return;
+            }
+
+            var forcedUrl = null;
+            var forcedBounds = null;
+
+            try {
+              forcedUrl = (message.urls && message.urls[projection]) ? message.urls[projection] : null;
+            } catch(e) {
+              forcedUrl = null;
+            }
+
+            if (!forcedUrl && message.projection === projection && message.url) {
+              forcedUrl = message.url;
+            }
+
+            try {
+              forcedBounds = (message.boundsByProjection && message.boundsByProjection[projection]) ? message.boundsByProjection[projection] : null;
+            } catch(e) {
+              forcedBounds = null;
+            }
+
+            if (!forcedBounds && message.projection === projection && message.bounds) {
+              forcedBounds = message.bounds;
+            }
+
+            // Hard projection-specific fallbacks. WGS84 is intentionally fixed to
+            // a 2:1 world extent; GOES uses native rows/cols; Mercator uses WebMercator extent.
+            if (projection === 'wgs84') {
+              forcedBounds = [[-90, -180], [90, 180]];
+            } else if (projection === 'goes') {
+              forcedBounds = [[0, 0], [message.nrow || 5424, message.ncol || 5424]];
+            } else if (projection === 'mercator') {
+              forcedBounds = [[-85.05112878, -180], [85.05112878, 180]];
             }
 
             var msg = Object.assign({}, message, {
               targetProjection: projection,
+              projection: projection,
+              url: forcedUrl,
+              bounds: forcedBounds,
               visible: message.visible !== false && map.lstfShowLstf !== false
             });
 
             try {
+              if (projection === 'wgs84') {
+                console.log('LSTF WGS84 explicit update:', {
+                  id: id,
+                  projection: projection,
+                  url: forcedUrl,
+                  bounds: forcedBounds
+                });
+              }
               lstf_addOrUpdateOverlay_", js_id, "(map, msg);
             } catch(e) {
               console.error('Could not update registered LSTF map:', id, e);
@@ -7290,7 +7607,7 @@ mod_goes_lstf_06_python_ui <- function(
           if (widget) {
             var map = widget.getMap();
 
-            if (map && message.stableRebuildNonMercator !== true) {
+            if (map && message.forceLeafletRebuild !== true) {
               lstf_addOrUpdateOverlay_", js_id, "(map, message);
             }
           }
@@ -8768,10 +9085,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       "App started.\nMap ready.\nChoose a file selection mode, prepare candidates, then process the selected file. Processing runs through Python and outputs are saved in data_proc."
     )
 
-    # Map projections, especially GOES original and WGS84, can be
-    # sensitive to Leaflet container timing. This version is used to force a
-    # delayed, controlled rebuild for map instances after the visual
-    # product changes. This also keeps Mercator synchronized with the selected image.
+    # Fast overlay mode is used for image changes: Leaflet widgets remain alive and only the LSTF imageOverlay URL is replaced.
     non_mercator_map_rebuild_version <- reactiveVal(0L)
 
     lstf_safe_show_notification <- function(ui, type = "default", duration = 5, closeButton = TRUE) {
@@ -8979,14 +9293,50 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       scene_row <- lstf_current_scene_row()
       candidates <- lstf_candidates()
 
-      file_name <- if (!is.null(key_now) && length(key_now) > 0 && !is.na(key_now[[1]]) && nzchar(key_now[[1]])) {
-        basename(key_now[[1]])
-      } else if (!is.null(path_now) && length(path_now) > 0 && !is.na(path_now[[1]]) && nzchar(path_now[[1]])) {
-        basename(path_now[[1]])
-      } else if (!is.null(scene_row) && "file" %in% names(scene_row)) {
-        basename(scene_row$file[[1]])
+      # The upper card must report the file currently selected for visualization,
+      # not merely the last processed object. Prioritize the visual selector row.
+      lstf_pick_first_text <- function(values) {
+        for (v in values) {
+          if (is.null(v) || length(v) == 0) {
+            next
+          }
+
+          v <- as.character(v[[1]])
+
+          if (!is.na(v) && nzchar(v)) {
+            return(v)
+          }
+        }
+
+        NA_character_
+      }
+
+      visual_file_raw <- NA_character_
+
+      if (!is.null(scene_row) && is.data.frame(scene_row) && nrow(scene_row) > 0) {
+        candidate_values <- list()
+
+        for (nm in c("file", "path", "key", "name", "label", "short_label")) {
+          if (nm %in% names(scene_row)) {
+            candidate_values[[length(candidate_values) + 1L]] <- scene_row[[nm]][[1]]
+          }
+        }
+
+        visual_file_raw <- lstf_pick_first_text(candidate_values)
+      }
+
+      processed_file_raw <- lstf_pick_first_text(list(key_now, path_now))
+
+      file_name <- if (!is.na(visual_file_raw) && nzchar(visual_file_raw)) {
+        basename(visual_file_raw)
+      } else if (!is.na(processed_file_raw) && nzchar(processed_file_raw)) {
+        basename(processed_file_raw)
       } else {
         "No image loaded"
+      }
+
+      if (is.na(file_name) || !nzchar(file_name)) {
+        file_name <- "No image loaded"
       }
 
       utc_time <- current_file_start_time_utc()
@@ -9032,9 +9382,9 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       div(
         class = "lstf-scene-header-card",
         div(
-          class = "lstf-scene-header-field",
-          span(class = "lstf-scene-header-label", "Plotted image file"),
-          span(class = "lstf-scene-header-value main", file_name)
+          class = "lstf-scene-header-file-band",
+          span(class = "lstf-scene-header-file-label", "Selected visual file"),
+          span(class = "lstf-scene-header-file-value", title = file_name, paste0(file_name))
         ),
         div(
           class = "lstf-scene-header-field",
@@ -9435,10 +9785,14 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         candidates$label
       }
 
+      # IMPORTANT:
+      # Do not rebuild the candidate selector choices here.
+      # This function is used only to move the current candidate selection.
+      # Re-sending all choices can trigger extra reactive invalidations and may
+      # indirectly cause map/UI redraws after the fast PNG overlay update.
       updateSelectInput(
         session = session,
         inputId = "lstf_candidate_file",
-        choices = stats::setNames(candidates$path, label_col),
         selected = candidates$path[[idx]]
       )
 
@@ -10479,6 +10833,12 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             zoomSnap = 0.10,
             zoomDelta = 0.10,
             worldCopyJump = FALSE,
+            continuousWorld = FALSE,
+            maxBounds = list(
+              list(-90, -180),
+              list(90, 180)
+            ),
+            maxBoundsViscosity = 1.0,
             attributionControl = FALSE
           )
         ) %>%
@@ -10514,17 +10874,12 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         )
       }
 
-      # Register every map instance in JavaScript so later image changes can update
-      # only the LSTF PNG overlay. This avoids re-rendering Leaflet and preserves
-      # the user's center/zoom during temporal PNG generation.
-      initial_url <- NA_character_
-      initial_bounds <- NULL
-
-      if (!is.null(processed) && isTRUE(view_show_lstf(i))) {
-        initial_url <- selected_lstf_url(projection, processed)
-        initial_bounds <- map_bounds_for_projection(projection, processed)
-      }
-
+      # Register every map instance in JavaScript.
+      # IMPORTANT:
+      # The Leaflet widget is now rendered as a shell only. The current PNG is not
+      # inserted during renderLeaflet(). Instead, JS notifies Shiny that the map is
+      # registered/alive, and R sends the current PNG afterwards through reload-lstf.
+      # This avoids placing the first overlay before Leaflet has finished DOM sizing.
       m <- htmlwidgets::onRender(
         m,
         paste0(
@@ -10540,29 +10895,72 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
               lstf_registerLeafletMap_", js_id, "(map, el, data);
             }
 
-            if (data.url && typeof lstf_addOrUpdateOverlay_", js_id, " === 'function') {
-              window.setTimeout(function() {
-                lstf_addOrUpdateOverlay_", js_id, "(map, {
-                  url: data.url,
-                  projection: data.projection,
-                  targetProjection: data.projection,
-                  bounds: data.bounds,
-                  visible: data.visible,
-                  nrow: data.nrow,
-                  ncol: data.ncol
+            if (data.projection === 'wgs84') {
+              try {
+                var wgsBounds = L.latLngBounds(
+                  L.latLng(-90, -180),
+                  L.latLng(90, 180)
+                );
+
+                map.options.worldCopyJump = false;
+                map.options.continuousWorld = false;
+                map.options.maxBoundsViscosity = 1.0;
+
+                if (map.options && map.options.crs) {
+                  try { map.options.crs.wrapLng = undefined; } catch(e) {}
+                  try { map.options.crs.wrapLat = undefined; } catch(e) {}
+                }
+
+                map.setMaxBounds(wgsBounds);
+
+                map.eachLayer(function(layer) {
+                  try {
+                    if (layer && layer.options) {
+                      layer.options.noWrap = true;
+                      layer.options.continuousWorld = false;
+                    }
+                  } catch(e) {}
                 });
-              }, 900);
+              } catch(e) {}
+            }
+
+            function notifyReady() {
+              if (window.Shiny && data && data.inputId) {
+                Shiny.setInputValue(data.inputId, {
+                  viewIndex: data.viewIndex,
+                  projection: data.projection,
+                  id: el && el.id ? el.id : null,
+                  time: Date.now()
+                }, {priority: 'event'});
+              }
+            }
+
+            // Delay the first PNG request until Leaflet and the browser DOM have
+            // calculated size, pane transforms and zoom transforms.
+            if (map.whenReady) {
+              map.whenReady(function() {
+                window.setTimeout(function() {
+                  try { map.invalidateSize({pan: false}); } catch(e) {}
+
+                  window.requestAnimationFrame(function() {
+                    window.requestAnimationFrame(function() {
+                      notifyReady();
+                    });
+                  });
+                }, 900);
+              });
+            } else {
+              window.setTimeout(notifyReady, 1200);
             }
           }
           "
         ),
         data = list(
-          url = if (!is.null(initial_url) && length(initial_url) > 0 && !is.na(initial_url[[1]]) && nzchar(initial_url[[1]])) initial_url else NULL,
-          bounds = initial_bounds,
           visible = isTRUE(view_show_lstf(i)),
           projection = projection,
           viewIndex = i,
           rootId = session$ns("lstf_free_workspace_root"),
+          inputId = session$ns("lstf_leaflet_map_registered"),
           nrow = if (!is.null(processed)) processed$original_nrow else NULL,
           ncol = if (!is.null(processed)) processed$original_ncol else NULL
         )
@@ -11369,10 +11767,10 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         output[[paste0("map_", ii)]] <- renderLeaflet({
           req(identical(cell_type(ii), "map"))
 
-          # Rebuild every map after the visual product changes.
-          # Earlier versions rebuilt only WGS84/GOES and relied on JS setUrl()
-          # for Mercator. In this version Mercator could stay on the first image,
-          # so all projections now use the same controlled rebuild path.
+          # Stable mode:
+          # Rebuild the Leaflet widget when the displayed PNG changes.
+          # This is heavier and flashes more, but WGS84/GOES original enter through
+          # the first-overlay path that is known to align correctly.
           non_mercator_map_rebuild_version()
 
           build_view_leaflet(ii)
@@ -11847,7 +12245,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         current_path(info$path)
         last_update(Sys.time())
         last_processed(info$processed)
-        lstf_schedule_non_mercator_map_rebuild(delay = 1.15)
+        lstf_schedule_non_mercator_map_rebuild(delay = 0.05)
         info_path_norm <- normalizePath(info$path, winslash = "/", mustWork = FALSE)
         lstf_processed_paths(unique(c(lstf_processed_paths(), info_path_norm)))
 
@@ -11884,6 +12282,8 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             ),
             visible = show_lstf_now,
             stableRebuildNonMercator = TRUE,
+            fastOverlayOnly = FALSE,
+            forceLeafletRebuild = TRUE,
             projection = projection,
             nrow = info$processed$original_nrow,
             ncol = info$processed$original_ncol
@@ -12390,7 +12790,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             total = total,
             fileName = file_name,
             scale = lstf_png_capture_scale(),
-            delay = 1500
+            delay = 2500
           )
         )
 
@@ -13319,7 +13719,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           current_path(info$path)
           last_update(Sys.time())
           last_processed(info$processed)
-          lstf_schedule_non_mercator_map_rebuild(delay = 1.15)
+          lstf_schedule_non_mercator_map_rebuild(delay = 0.05)
           stats_source_file(basename(info$key))
 
           projection <- isolate(input$map_projection)
@@ -13345,7 +13745,8 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
                 mercator = map_bounds_for_projection("mercator", info$processed)
               ),
               visible = show_lstf_now,
-              stableRebuildNonMercator = TRUE,
+              stableRebuildNonMercator = FALSE,
+              fastOverlayOnly = TRUE,
               projection = projection,
               nrow = info$processed$original_nrow,
               ncol = info$processed$original_ncol
@@ -13779,6 +14180,64 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
     }, ignoreInit = TRUE)
 
 
+    lstf_push_current_processed_to_leaflet_maps <- function(delay = 0.25) {
+      later::later(
+        function() {
+          processed <- isolate(last_processed())
+
+          if (is.null(processed)) {
+            return(invisible(FALSE))
+          }
+
+          projection <- isolate(input$map_projection)
+
+          if (is.null(projection)) {
+            projection <- DEFAULT_PROJECTION
+          }
+
+          show_lstf_now <- isolate(isTRUE(input$show_lstf))
+
+          session$sendCustomMessage(
+            type = session$ns("reload-lstf"),
+            message = list(
+              url = selected_lstf_url(projection, processed),
+              urls = list(
+                goes = selected_lstf_url("goes", processed),
+                wgs84 = selected_lstf_url("wgs84", processed),
+                mercator = selected_lstf_url("mercator", processed)
+              ),
+              boundsByProjection = list(
+                goes = map_bounds_for_projection("goes", processed),
+                wgs84 = map_bounds_for_projection("wgs84", processed),
+                mercator = map_bounds_for_projection("mercator", processed)
+              ),
+              visible = show_lstf_now,
+              stableRebuildNonMercator = FALSE,
+              fastOverlayOnly = TRUE,
+              forceLeafletRebuild = FALSE,
+              projection = projection,
+              nrow = processed$original_nrow,
+              ncol = processed$original_ncol,
+              firstPlacementAfterMapReady = TRUE
+            )
+          )
+
+          invisible(TRUE)
+        },
+        delay = delay
+      )
+
+      invisible(TRUE)
+    }
+
+    observeEvent(input$lstf_leaflet_map_registered, {
+      # A Leaflet widget has finished its initial render and JS registration.
+      # Now place the current PNG. This is intentionally done after renderLeaflet(),
+      # not inside renderLeaflet(), to avoid racing Leaflet DOM/layout calculations.
+      lstf_push_current_processed_to_leaflet_maps(delay = 0.20)
+    }, ignoreInit = TRUE)
+
+
     lstf_apply_processed_info_to_maps <- function(info, notify = TRUE) {
       if (is.null(info) || !is.list(info) || is.null(info$processed)) {
         if (isTRUE(notify)) {
@@ -13806,7 +14265,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       current_path(info$path)
       last_update(Sys.time())
       last_processed(info$processed)
-      lstf_schedule_non_mercator_map_rebuild(delay = 1.15)
+      lstf_schedule_non_mercator_map_rebuild(delay = 0.05)
       stats_source_file(basename(info$key))
 
       projection <- isolate(input$map_projection)
@@ -13832,6 +14291,9 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             mercator = map_bounds_for_projection("mercator", info$processed)
           ),
           visible = show_lstf_now,
+          stableRebuildNonMercator = TRUE,
+          fastOverlayOnly = FALSE,
+          forceLeafletRebuild = TRUE,
           projection = projection,
           nrow = info$processed$original_nrow,
           ncol = info$processed$original_ncol
