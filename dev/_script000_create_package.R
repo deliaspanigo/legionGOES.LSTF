@@ -19,6 +19,8 @@ dir.create("inst/quarto")
 dir.create("inst/www")
 dir.create("inst/www/css")
 dir.create("inst/shiny/demos")
+dir.create("inst/Rscript")
+dir.create("inst/test_files")
 
 # Configura el uso de roxygen2 para documentación
 usethis::use_roxygen_md()

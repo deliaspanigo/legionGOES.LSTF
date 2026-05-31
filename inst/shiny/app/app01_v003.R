@@ -1,0 +1,3389 @@
+library(shiny)
+library(leaflet)
+library(sf)
+library(rnaturalearth)
+library(colourpicker)
+
+######################################
+# CONFIG
+######################################
+
+cfg <- legionGOES.config::legion_config_bootstrap()
+
+str_folder_path_data_raw <- cfg$paths$data_raw_dir
+str_folder_path_data_proc <- cfg$paths$data_proc_dir
+
+python_exe <- cfg$paths$python_exe
+python_code <- cfg$paths$python_code
+
+if (is.null(python_code) || !nzchar(python_code)) {
+  python_code <- file.path(cfg$paths$legion_home, "python_code")
+}
+
+Sys.setenv(
+  LEGION_GOES_PYTHON_EXE  = python_exe,
+  LEGION_GOES_PYTHON_CODE = python_code
+)
+
+# ============================================================
+# UTILIDAD GENERAL
+# ============================================================
+
+`%||%` <- function(x, y) {
+  if (is.null(x)) y else x
+}
+
+# ============================================================
+# CONFIGURACIÓN DE CARPETA DATA_PROC
+# ============================================================
+
+# La app busca directamente dentro de cfg$paths$data_proc_dir.
+# Además, filtra los archivos para que todo lo mostrado venga de una
+# misma subcarpeta asociada a LSTF. Esto evita mezclar PNG, gráficos,
+# CSV o JSON de corridas/carpetas distintas.
+DATA_PROC_ROOT <- str_folder_path_data_proc
+
+if (is.null(DATA_PROC_ROOT) || !nzchar(DATA_PROC_ROOT) || !dir.exists(DATA_PROC_ROOT)) {
+  warning("No se encontró la carpeta data_proc configurada en cfg$paths$data_proc_dir.")
+  DATA_DIRS <- character()
+} else {
+  DATA_DIRS <- normalizePath(DATA_PROC_ROOT, winslash = "/", mustWork = TRUE)
+}
+
+RESOURCE_TABLE <- data.frame(
+  prefix = character(),
+  directory = character(),
+  stringsAsFactors = FALSE
+)
+
+if (length(DATA_DIRS) > 0) {
+  addResourcePath(
+    prefix = "data_proc_files",
+    directoryPath = DATA_DIRS[[1]]
+  )
+
+  RESOURCE_TABLE <- data.frame(
+    prefix = "data_proc_files",
+    directory = DATA_DIRS[[1]],
+    stringsAsFactors = FALSE
+  )
+}
+
+# Conservamos esta variable por compatibilidad con el módulo PNG.
+PNG_RESOURCE_PREFIX <- if (nrow(RESOURCE_TABLE) > 0) {
+  RESOURCE_TABLE$prefix[1]
+} else {
+  "data_proc_files"
+}
+
+make_relative_path <- function(path, root) {
+  if (is.null(path) || is.na(path) || !nzchar(path)) {
+    return("")
+  }
+
+  if (is.null(root) || is.na(root) || !nzchar(root)) {
+    return(basename(path))
+  }
+
+  path_norm <- normalizePath(path, winslash = "/", mustWork = FALSE)
+  root_norm <- normalizePath(root, winslash = "/", mustWork = FALSE)
+
+  root_with_slash <- paste0(root_norm, "/")
+
+  if (startsWith(path_norm, root_with_slash)) {
+    return(substr(path_norm, nchar(root_with_slash) + 1, nchar(path_norm)))
+  }
+
+  if (identical(path_norm, root_norm)) {
+    return(basename(path_norm))
+  }
+
+  basename(path_norm)
+}
+
+url_encode_relative_path <- function(rel_path) {
+  if (is.null(rel_path) || is.na(rel_path) || !nzchar(rel_path)) {
+    return("")
+  }
+
+  parts <- strsplit(rel_path, "/", fixed = TRUE)[[1]]
+
+  paste(
+    vapply(
+      parts,
+      function(x) {
+        utils::URLencode(x, reserved = TRUE)
+      },
+      character(1)
+    ),
+    collapse = "/"
+  )
+}
+
+detect_lstf_group <- function(path, data_proc_root, product = NULL) {
+  if (is.null(path) || is.na(path) || !nzchar(path)) {
+    return(NA_character_)
+  }
+
+  if (is.null(data_proc_root) || is.na(data_proc_root) || !nzchar(data_proc_root)) {
+    return(NA_character_)
+  }
+
+  dir_path <- dirname(normalizePath(path, winslash = "/", mustWork = FALSE))
+  root_norm <- normalizePath(data_proc_root, winslash = "/", mustWork = FALSE)
+
+  rel_dir <- make_relative_path(dir_path, root_norm)
+  parts <- strsplit(rel_dir, "/", fixed = TRUE)[[1]]
+  parts <- parts[nzchar(parts)]
+
+  if (length(parts) == 0) {
+    if (!is.null(product) && identical(toupper(product), "LSTF")) {
+      return(dir_path)
+    }
+
+    return(NA_character_)
+  }
+
+  lstf_idx <- which(tolower(parts) == "lstf" | grepl("lstf", parts, ignore.case = TRUE))
+
+  if (length(lstf_idx) > 0) {
+    idx <- lstf_idx[1]
+    # Grupo = carpeta LSTF + su primera subcarpeta, si existe.
+    # De esta forma todos los archivos visibles pertenecen a la misma
+    # subcarpeta de LSTF, aunque dentro haya subcarpetas internas.
+    group_end <- min(length(parts), idx + 1L)
+    group_rel <- paste(parts[seq_len(group_end)], collapse = "/")
+
+    return(
+      normalizePath(
+        file.path(root_norm, group_rel),
+        winslash = "/",
+        mustWork = FALSE
+      )
+    )
+  }
+
+  if (!is.null(product) && identical(toupper(product), "LSTF")) {
+    return(dir_path)
+  }
+
+  NA_character_
+}
+
+format_lstf_group_label <- function(group_path) {
+  if (is.null(group_path) || is.na(group_path) || !nzchar(group_path)) {
+    return("")
+  }
+
+  rel <- make_relative_path(group_path, DATA_PROC_ROOT)
+
+  if (!nzchar(rel)) {
+    return(basename(group_path))
+  }
+
+  rel
+}
+
+# ============================================================
+# FUNCIONES PARA INVENTARIO DE ARCHIVOS
+# ============================================================
+
+extract_goes_key <- function(filename) {
+  x <- basename(filename)
+  m <- regexpr("s[0-9]{13,15}", x)
+
+  if (m[1] == -1) {
+    return(NA_character_)
+  }
+
+  regmatches(x, m)
+}
+
+detect_product <- function(filename) {
+  x <- basename(filename)
+
+  if (grepl("_LSTF-", x, ignore.case = TRUE)) {
+    return("LSTF")
+  }
+
+  m <- regexpr("_[A-Za-z0-9]+-fnp[0-9]+", x)
+
+  if (m[1] == -1) {
+    return(NA_character_)
+  }
+
+  token <- regmatches(x, m)
+  token <- sub("^_", "", token)
+  token <- sub("-fnp[0-9]+$", "", token)
+
+  token
+}
+
+detect_png_crs <- function(filename) {
+  x <- basename(filename)
+
+  if (grepl("CRS-WGS84", x, ignore.case = TRUE)) {
+    return("wgs84")
+  }
+
+  if (grepl("CRS-Mercator", x, ignore.case = TRUE)) {
+    return("mercator")
+  }
+
+  if (grepl("CRS-GoesEAST", x, ignore.case = TRUE)) {
+    return("goes_east")
+  }
+
+  NA_character_
+}
+
+detect_asset_type <- function(filename) {
+  x <- basename(filename)
+  ext <- tolower(tools::file_ext(x))
+
+  if (!is.na(detect_png_crs(x)) && ext == "png") {
+    return("map_png")
+  }
+
+  if (grepl("Histogram-Plotly\\.html$", x, ignore.case = TRUE)) {
+    return("histogram_html")
+  }
+
+  if (grepl("Histogram-Plotly\\.png$", x, ignore.case = TRUE)) {
+    return("histogram_png")
+  }
+
+  if (grepl("Histogram-Plotly\\.json$", x, ignore.case = TRUE)) {
+    return("histogram_json")
+  }
+
+  if (grepl("Boxplot-Plotly\\.html$", x, ignore.case = TRUE)) {
+    return("boxplot_html")
+  }
+
+  if (grepl("Boxplot-Plotly\\.png$", x, ignore.case = TRUE)) {
+    return("boxplot_png")
+  }
+
+  if (grepl("Boxplot-Plotly\\.json$", x, ignore.case = TRUE)) {
+    return("boxplot_json")
+  }
+
+  if (grepl("General-Info\\.csv$", x, ignore.case = TRUE)) {
+    return("general_info_csv")
+  }
+
+  if (grepl("General-Info\\.json$", x, ignore.case = TRUE)) {
+    return("general_info_json")
+  }
+
+  if (grepl("Pixel-Info\\.csv$", x, ignore.case = TRUE)) {
+    return("pixel_info_csv")
+  }
+
+  if (grepl("Pixel-Info\\.json$", x, ignore.case = TRUE)) {
+    return("pixel_info_json")
+  }
+
+  if (grepl("Position-Stats.*\\.csv$", x, ignore.case = TRUE)) {
+    return("position_stats_csv")
+  }
+
+  if (grepl("Position-Stats.*\\.json$", x, ignore.case = TRUE)) {
+    return("position_stats_json")
+  }
+
+  if (grepl("Dispersion-Stats.*\\.csv$", x, ignore.case = TRUE)) {
+    return("dispersion_stats_csv")
+  }
+
+  if (grepl("Dispersion-Stats.*\\.json$", x, ignore.case = TRUE)) {
+    return("dispersion_stats_json")
+  }
+
+  NA_character_
+}
+
+format_goes_key_label <- function(key) {
+  if (is.na(key) || !nzchar(key)) {
+    return("")
+  }
+
+  digits <- sub("^s", "", key)
+
+  if (nchar(digits) < 13) {
+    return(key)
+  }
+
+  year <- substr(digits, 1, 4)
+  doy <- substr(digits, 5, 7)
+  hhmmss <- substr(digits, 8, 13)
+
+  date_value <- tryCatch(
+    {
+      as.Date(as.integer(doy) - 1, origin = paste0(year, "-01-01"))
+    },
+    error = function(e) {
+      NA
+    }
+  )
+
+  if (is.na(date_value)) {
+    return(key)
+  }
+
+  hh <- substr(hhmmss, 1, 2)
+  mm <- substr(hhmmss, 3, 4)
+  ss <- substr(hhmmss, 5, 6)
+
+  paste0(
+    format(date_value, "%Y-%m-%d"),
+    " ",
+    hh, ":", mm, ":", ss,
+    "  |  ",
+    key
+  )
+}
+
+scan_file_inventory <- function(data_dirs, data_proc_root = DATA_PROC_ROOT) {
+  empty_inventory <- data.frame(
+    key = character(),
+    product = character(),
+    crs = character(),
+    asset_type = character(),
+    path = character(),
+    basename = character(),
+    source_dir = character(),
+    lstf_group = character(),
+    lstf_group_label = character(),
+    rel_path = character(),
+    stringsAsFactors = FALSE
+  )
+
+  if (length(data_dirs) == 0) {
+    return(empty_inventory)
+  }
+
+  files <- unlist(
+    lapply(
+      data_dirs,
+      function(d) {
+        list.files(
+          path = d,
+          pattern = "\\.(png|html|json|csv)$",
+          full.names = TRUE,
+          ignore.case = TRUE,
+          recursive = TRUE
+        )
+      }
+    ),
+    use.names = FALSE
+  )
+
+  if (length(files) == 0) {
+    return(empty_inventory)
+  }
+
+  paths <- normalizePath(files, winslash = "/", mustWork = TRUE)
+
+  product_vec <- vapply(paths, detect_product, character(1))
+  lstf_group_vec <- vapply(
+    seq_along(paths),
+    function(i) {
+      detect_lstf_group(
+        path = paths[[i]],
+        data_proc_root = data_proc_root,
+        product = product_vec[[i]]
+      )
+    },
+    character(1)
+  )
+
+  inv <- data.frame(
+    key = vapply(paths, extract_goes_key, character(1)),
+    product = product_vec,
+    crs = vapply(paths, detect_png_crs, character(1)),
+    asset_type = vapply(paths, detect_asset_type, character(1)),
+    path = paths,
+    basename = basename(paths),
+    source_dir = dirname(paths),
+    lstf_group = lstf_group_vec,
+    lstf_group_label = vapply(lstf_group_vec, format_lstf_group_label, character(1)),
+    rel_path = vapply(paths, make_relative_path, character(1), root = data_proc_root),
+    stringsAsFactors = FALSE
+  )
+
+  # Nos quedamos solo con archivos LSTF detectables, con timestamp y con tipo conocido.
+  # Además exigimos lstf_group para poder garantizar que no se mezclen subcarpetas.
+  inv <- inv[
+    !is.na(inv$key) &
+      nzchar(inv$key) &
+      !is.na(inv$asset_type) &
+      nzchar(inv$asset_type) &
+      !is.na(inv$product) &
+      toupper(inv$product) == "LSTF" &
+      !is.na(inv$lstf_group) &
+      nzchar(inv$lstf_group),
+    ,
+    drop = FALSE
+  ]
+
+  inv <- inv[
+    order(
+      inv$lstf_group_label,
+      inv$key,
+      inv$product,
+      inv$asset_type,
+      inv$crs,
+      inv$basename
+    ),
+    ,
+    drop = FALSE
+  ]
+
+  rownames(inv) <- NULL
+
+  inv
+}
+
+path_to_resource_url <- function(path) {
+  if (is.null(path) || is.na(path) || !nzchar(path) || nrow(RESOURCE_TABLE) == 0) {
+    return(NULL)
+  }
+
+  path_norm <- normalizePath(path, winslash = "/", mustWork = FALSE)
+
+  idx <- which(
+    vapply(
+      seq_len(nrow(RESOURCE_TABLE)),
+      function(i) {
+        root_norm <- RESOURCE_TABLE$directory[[i]]
+        root_with_slash <- paste0(root_norm, "/")
+
+        identical(path_norm, root_norm) || startsWith(path_norm, root_with_slash)
+      },
+      logical(1)
+    )
+  )
+
+  if (length(idx) == 0) {
+    return(NULL)
+  }
+
+  i <- idx[which.max(nchar(RESOURCE_TABLE$directory[idx]))]
+  root_norm <- RESOURCE_TABLE$directory[[i]]
+  rel_path <- make_relative_path(path_norm, root_norm)
+
+  paste0(
+    RESOURCE_TABLE$prefix[[i]],
+    "/",
+    url_encode_relative_path(rel_path)
+  )
+}
+
+get_asset_path <- function(inventory, key, asset_type, product = NULL, crs = NULL) {
+  if (is.null(key) || is.na(key) || !nzchar(key)) {
+    return(NULL)
+  }
+
+  x <- inventory[
+    inventory$key == key & inventory$asset_type == asset_type,
+    ,
+    drop = FALSE
+  ]
+
+  if (!is.null(product)) {
+    x <- x[is.na(x$product) | x$product == product, , drop = FALSE]
+  }
+
+  if (!is.null(crs)) {
+    x <- x[!is.na(x$crs) & x$crs == crs, , drop = FALSE]
+  }
+
+  if (nrow(x) == 0) {
+    return(NULL)
+  }
+
+  x$path[1]
+}
+
+get_png_path <- function(inventory, key, crs) {
+  get_asset_path(
+    inventory = inventory,
+    key = key,
+    asset_type = "map_png",
+    product = NULL,
+    crs = crs
+  )
+}
+
+read_csv_safe <- function(path) {
+  if (is.null(path) || is.na(path) || !file.exists(path)) {
+    return(NULL)
+  }
+
+  tryCatch(
+    {
+      read.csv(
+        file = path,
+        check.names = FALSE,
+        stringsAsFactors = FALSE
+      )
+    },
+    error = function(e) {
+      NULL
+    }
+  )
+}
+
+csv_table_ui <- function(path, empty_message = "No se encontró archivo.") {
+  df <- read_csv_safe(path)
+
+  if (is.null(df) || nrow(df) == 0) {
+    return(
+      div(
+        style = "font-size:12px; color:#777;",
+        empty_message
+      )
+    )
+  }
+
+  header <- tags$tr(
+    lapply(
+      names(df),
+      function(nm) {
+        tags$th(nm)
+      }
+    )
+  )
+
+  rows <- lapply(
+    seq_len(nrow(df)),
+    function(i) {
+      tags$tr(
+        lapply(
+          df[i, , drop = FALSE],
+          function(value) {
+            tags$td(as.character(value))
+          }
+        )
+      )
+    }
+  )
+
+  tags$table(
+    class = "info-table",
+    tags$thead(header),
+    tags$tbody(rows)
+  )
+}
+
+all_file_inventory <- scan_file_inventory(DATA_DIRS, data_proc_root = DATA_PROC_ROOT)
+png_inventory <- all_file_inventory[all_file_inventory$asset_type == "map_png", , drop = FALSE]
+
+lstf_groups <- sort(unique(all_file_inventory$lstf_group))
+lstf_groups <- lstf_groups[!is.na(lstf_groups) & nzchar(lstf_groups)]
+
+if (length(lstf_groups) > 0) {
+  lstf_folder_choices <- stats::setNames(
+    lstf_groups,
+    vapply(lstf_groups, format_lstf_group_label, character(1))
+  )
+
+  lstf_selected_default <- lstf_groups[length(lstf_groups)]
+} else {
+  lstf_folder_choices <- c("No se encontraron subcarpetas LSTF en data_proc" = "")
+  lstf_selected_default <- ""
+}
+
+get_keys_for_lstf_group <- function(inventory, lstf_group) {
+  if (is.null(lstf_group) || is.na(lstf_group) || !nzchar(lstf_group)) {
+    return(character())
+  }
+
+  x <- inventory[
+    inventory$lstf_group == lstf_group,
+    ,
+    drop = FALSE
+  ]
+
+  keys <- sort(unique(x$key))
+  keys <- keys[!is.na(keys) & nzchar(keys)]
+
+  keys
+}
+
+png_keys <- get_keys_for_lstf_group(
+  inventory = all_file_inventory,
+  lstf_group = lstf_selected_default
+)
+
+if (length(png_keys) > 0) {
+  png_choices <- stats::setNames(
+    png_keys,
+    vapply(png_keys, format_goes_key_label, character(1))
+  )
+
+  png_selected_default <- png_keys[length(png_keys)]
+} else {
+  png_choices <- c("No se encontraron frames LSTF en la subcarpeta seleccionada" = "")
+  png_selected_default <- ""
+}
+
+# ============================================================
+# MÓDULO BASE MAP UI
+# ============================================================
+
+baseMapUI <- function(id, height = "100vh", right_menu_ui = NULL, top_menu_ui = NULL, bottom_menu_ui = NULL, map_overlays_ui = NULL) {
+  ns <- NS(id)
+
+  CRS_INICIAL <- "wgs84"
+  MAPA_CONTINUO_INICIAL <- "si"
+
+  MAPA_WGS84_INICIAL <- "NASA GIBS Blue Marble NG"
+
+  COLOR_FONDO_MAPA_INICIAL <- "#d8eef7"
+  COLOR_LINEAS_INICIAL <- "#111111"
+  GROSOR_LINEAS_INICIAL <- 0.5
+
+  mercator_choices <- c(
+    "OpenStreetMap",
+    "CartoDB Positron",
+    "Esri World Imagery"
+  )
+
+  wgs84_choices <- c(
+    "NASA GIBS Blue Marble NG",
+    "Mapa escuela clásico",
+    "Mapa escuela pastel",
+    "Mapa escuela gris",
+    "EOX Sentinel-2 Cloudless 2023 - WGS84",
+    "NASA GIBS VIIRS luces nocturnas 2012",
+    "OSM WMS - terrestris calles/rutas"
+  )
+
+  map_container_id <- ns("map_container")
+  map_id <- ns("map")
+  left_menu_id <- ns("leftMenu")
+  right_menu_id <- ns("rightMenu")
+  top_menu_id <- ns("topMenu")
+  bottom_menu_id <- ns("bottomMenu")
+  map_info_button_id <- ns("mapInfoButton")
+  map_info_panel_id <- ns("mapInfoPanel")
+  close_map_info_id <- ns("closeMapInfo")
+
+  bg_message_handler <- ns("setMapBgColor")
+  png_overlay_message_handler <- ns("setPngOverlay")
+
+  top_menu_content <- if (is.null(top_menu_ui)) {
+    div(
+      class = "help-text-small",
+      "Menú superior reservado."
+    )
+  } else {
+    top_menu_ui
+  }
+
+  bottom_menu_content <- if (is.null(bottom_menu_ui)) {
+    div(
+      class = "help-text-small",
+      "Menú inferior reservado."
+    )
+  } else {
+    bottom_menu_ui
+  }
+
+  tagList(
+    tags$head(
+      tags$style(HTML(sprintf("
+        #%s {
+          --map-bg-color: %s;
+          position: relative;
+          width: 100%%;
+          height: %s;
+          background: var(--map-bg-color);
+          overflow: hidden;
+          margin: 0;
+          padding: 0;
+        }
+
+        #%s #%s {
+          width: 100%% !important;
+          height: 100%% !important;
+          background: var(--map-bg-color) !important;
+        }
+
+        #%s .leaflet-container {
+          background: var(--map-bg-color) !important;
+        }
+
+        #%s .leaflet-control-attribution {
+          display: none !important;
+        }
+
+        #%s .leaflet-tile {
+          border: none !important;
+          outline: none !important;
+        }
+
+        #%s #%s,
+        #%s #%s {
+          position: absolute;
+          top: 0;
+          width: 360px;
+          height: 100%%;
+          background: rgba(255, 255, 255, 0.98);
+          z-index: 9999;
+          box-shadow: 0 0 18px rgba(0, 0, 0, 0.25);
+          padding: 18px;
+          transition: transform 0.25s ease-in-out;
+          overflow-y: auto;
+        }
+
+        #%s #%s {
+          left: 0;
+          transform: translateX(-100%%);
+        }
+
+        #%s #%s {
+          right: 0;
+          transform: translateX(100%%);
+        }
+
+        #%s #%s.open,
+        #%s #%s.open {
+          transform: translateX(0);
+        }
+
+        #%s .menu-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 18px;
+          border-bottom: 1px solid #ddd;
+          padding-bottom: 10px;
+        }
+
+        #%s .menu-title {
+          font-size: 20px;
+          font-weight: bold;
+        }
+
+        #%s .close-menu {
+          border: none;
+          background: #eeeeee;
+          font-size: 22px;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%%;
+          cursor: pointer;
+          line-height: 30px;
+        }
+
+        #%s .close-menu:hover {
+          background: #dddddd;
+        }
+
+        #%s .menu-section {
+          margin-top: 18px;
+          padding-top: 12px;
+          border-top: 1px solid #eeeeee;
+        }
+
+        #%s .help-text-small {
+          color: #666666;
+          font-size: 12px;
+          margin-top: 8px;
+        }
+
+        #%s #%s {
+          position: absolute;
+          top: 16px;
+          right: 16px;
+          z-index: 8000;
+          width: 42px;
+          height: 42px;
+          border-radius: 50%%;
+          border: none;
+          background: rgba(255, 255, 255, 0.95);
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+          font-size: 22px;
+          font-weight: bold;
+          cursor: pointer;
+        }
+
+        #%s #%s:hover {
+          background: white;
+        }
+
+        #%s #%s {
+          position: absolute;
+          top: 68px;
+          right: 16px;
+          z-index: 8000;
+          width: 330px;
+          background: rgba(255, 255, 255, 0.98);
+          border-radius: 10px;
+          box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+          padding: 14px;
+          display: none;
+        }
+
+        #%s #%s.open {
+          display: block;
+        }
+
+        #%s .map-info-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          border-bottom: 1px solid #ddd;
+          padding-bottom: 8px;
+          margin-bottom: 10px;
+        }
+
+        #%s .map-info-title {
+          font-size: 17px;
+          font-weight: bold;
+        }
+
+        #%s #%s {
+          border: none;
+          background: #eeeeee;
+          font-size: 20px;
+          width: 30px;
+          height: 30px;
+          border-radius: 50%%;
+          cursor: pointer;
+          line-height: 26px;
+        }
+
+        #%s #%s:hover {
+          background: #dddddd;
+        }
+
+        #%s .info-row {
+          margin-bottom: 8px;
+          font-size: 14px;
+        }
+
+        #%s .info-label {
+          font-weight: bold;
+        }
+      ",
+                              map_container_id, COLOR_FONDO_MAPA_INICIAL, height,
+                              map_container_id, map_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id, left_menu_id,
+                              map_container_id, right_menu_id,
+                              map_container_id, left_menu_id,
+                              map_container_id, right_menu_id,
+                              map_container_id, left_menu_id,
+                              map_container_id, right_menu_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id, map_info_button_id,
+                              map_container_id, map_info_button_id,
+                              map_container_id, map_info_panel_id,
+                              map_container_id, map_info_panel_id,
+                              map_container_id,
+                              map_container_id,
+                              map_container_id, close_map_info_id,
+                              map_container_id, close_map_info_id,
+                              map_container_id,
+                              map_container_id
+      ))),
+
+      tags$style(HTML(paste0(
+        "#", map_container_id, " #", top_menu_id, ",\n",
+        "#", map_container_id, " #", bottom_menu_id, " {\n",
+        "  position: absolute;\n",
+        "  left: 50%;\n",
+        "  width: min(760px, calc(100% - 80px));\n",
+        "  max-height: 42%;\n",
+        "  background: rgba(255, 255, 255, 0.98);\n",
+        "  z-index: 9999;\n",
+        "  box-shadow: 0 0 18px rgba(0, 0, 0, 0.25);\n",
+        "  padding: 18px;\n",
+        "  overflow-y: auto;\n",
+        "  transition: transform 0.25s ease-in-out;\n",
+        "}\n\n",
+        "#", map_container_id, " #", top_menu_id, " {\n",
+        "  top: 0;\n",
+        "  transform: translate(-50%, -100%);\n",
+        "}\n\n",
+        "#", map_container_id, " #", bottom_menu_id, " {\n",
+        "  bottom: 0;\n",
+        "  transform: translate(-50%, 100%);\n",
+        "}\n\n",
+        "#", map_container_id, " #", top_menu_id, ".open,\n",
+        "#", map_container_id, " #", bottom_menu_id, ".open {\n",
+        "  transform: translate(-50%, 0);\n",
+        "}\n"
+      ))),
+
+      {
+        js_code <- paste0(
+          "\n        (function() {\n          document.addEventListener('DOMContentLoaded', function() {\n\n            const EDGE_PX = 26;\n            const HOT_ZONE_TOP_RATIO = 0.35;\n            const HOT_ZONE_BOTTOM_RATIO = 0.65;\n\n            const mapContainer = document.getElementById('",
+          map_container_id,
+          "');\n            const leftMenu = document.getElementById('",
+          left_menu_id,
+          "');\n            const rightMenu = document.getElementById('",
+          right_menu_id,
+          "');\n\n            if (!mapContainer || !leftMenu || !rightMenu) {\n              return;\n            }\n\n            function setMapBgColor(color) {\n              mapContainer.style.setProperty('--map-bg-color', color);\n              mapContainer.style.backgroundColor = color;\n\n              const mapElement = document.getElementById('",
+          map_id,
+          "');\n\n              if (mapElement) {\n                mapElement.style.backgroundColor = color;\n              }\n\n              mapContainer.querySelectorAll('.leaflet-container').forEach(function(el) {\n                el.style.backgroundColor = color;\n              });\n            }\n\n            if (window.Shiny) {\n              Shiny.addCustomMessageHandler('",
+          bg_message_handler,
+          "', function(color) {\n                setMapBgColor(color);\n              });\n\n              Shiny.addCustomMessageHandler('",
+          png_overlay_message_handler,
+          "', function(msg) {\n\n                function applyPngOverlay(attempt) {\n                  attempt = attempt || 1;\n\n                  if (!window.HTMLWidgets || !window.L) {\n                    if (attempt < 50) {\n                      setTimeout(function() {\n                        applyPngOverlay(attempt + 1);\n                      }, 100);\n                    }\n                    return;\n                  }\n\n                  const widget = HTMLWidgets.find('#' + msg.map_id);\n\n                  if (!widget || !widget.getMap) {\n                    if (attempt < 50) {\n                      setTimeout(function() {\n                        applyPngOverlay(attempt + 1);\n                      }, 100);\n                    }\n                    return;\n                  }\n\n                  const leafletMap = widget.getMap();\n\n                  if (!leafletMap.__externalImageOverlays) {\n                    leafletMap.__externalImageOverlays = {};\n                  }\n\n                  if (!leafletMap.__externalImageOverlayGroups) {\n                    leafletMap.__externalImageOverlayGroups = {};\n                  }\n\n                  if (!leafletMap.__externalImageOverlaySeq) {\n                    leafletMap.__externalImageOverlaySeq = {};\n                  }\n\n                  const key = msg.group || msg.layer_id || 'png_overlay';\n\n                  function removeOverlaySafely(overlay) {\n                    if (overlay && leafletMap.hasLayer(overlay)) {\n                      leafletMap.removeLayer(overlay);\n                    }\n                  }\n\n                  function removeAllOverlaysForKey() {\n                    const overlays = leafletMap.__externalImageOverlayGroups[key] || [];\n\n                    overlays.forEach(function(overlay) {\n                      removeOverlaySafely(overlay);\n                    });\n\n                    const trackedOverlay = leafletMap.__externalImageOverlays[key];\n                    removeOverlaySafely(trackedOverlay);\n\n                    leafletMap.__externalImageOverlayGroups[key] = [];\n                    delete leafletMap.__externalImageOverlays[key];\n                  }\n\n                  function keepOnlyOverlayForKey(overlayToKeep) {\n                    const overlays = leafletMap.__externalImageOverlayGroups[key] || [];\n\n                    overlays.forEach(function(overlay) {\n                      if (overlay !== overlayToKeep) {\n                        removeOverlaySafely(overlay);\n                      }\n                    });\n\n                    leafletMap.__externalImageOverlayGroups[key] = [overlayToKeep];\n                    leafletMap.__externalImageOverlays[key] = overlayToKeep;\n                  }\n\n                  leafletMap.__externalImageOverlaySeq[key] =\n                    (leafletMap.__externalImageOverlaySeq[key] || 0) + 1;\n\n                  const seq = leafletMap.__externalImageOverlaySeq[key];\n\n                  if (msg.clear_only) {\n                    removeAllOverlaysForKey();\n                    return;\n                  }\n\n                  const newOverlay = L.imageOverlay(\n                    msg.url,\n                    msg.bounds,\n                    {\n                      opacity: 0,\n                      pane: msg.pane,\n                      interactive: false\n                    }\n                  );\n\n                  if (!leafletMap.__externalImageOverlayGroups[key]) {\n                    leafletMap.__externalImageOverlayGroups[key] = [];\n                  }\n\n                  leafletMap.__externalImageOverlayGroups[key].push(newOverlay);\n\n                  newOverlay.on('load', function() {\n                    if (leafletMap.__externalImageOverlaySeq[key] !== seq) {\n                      removeOverlaySafely(newOverlay);\n\n                      leafletMap.__externalImageOverlayGroups[key] =\n                        (leafletMap.__externalImageOverlayGroups[key] || []).filter(function(overlay) {\n                          return overlay !== newOverlay;\n                        });\n\n                      return;\n                    }\n\n                    newOverlay.setOpacity(1);\n                    keepOnlyOverlayForKey(newOverlay);\n                  });\n\n                  newOverlay.on('error', function() {\n                    removeOverlaySafely(newOverlay);\n\n                    leafletMap.__externalImageOverlayGroups[key] =\n                      (leafletMap.__externalImageOverlayGroups[key] || []).filter(function(overlay) {\n                        return overlay !== newOverlay;\n                      });\n\n                    if ((leafletMap.__externalImageOverlayGroups[key] || []).length === 0) {\n                      delete leafletMap.__externalImageOverlays[key];\n                    }\n                  });\n\n                  newOverlay.addTo(leafletMap);\n                }\n\n                applyPngOverlay(1);\n              });\n            }\n\n            function openLeftMenu() {\n              leftMenu.classList.add('open');\n            }\n\n            function openRightMenu() {\n              rightMenu.classList.add('open');\n            }\n\n            function closeMenus() {\n              leftMenu.classList.remove('open');\n              rightMenu.classList.remove('open');\n            }\n\n            function mouseIsOnCentralLeftMapEdge(e) {\n              const rect = mapContainer.getBoundingClientRect();\n\n              const insideHorizontalTrigger =\n                e.clientX >= rect.left &&\n                e.clientX <= rect.left + EDGE_PX;\n\n              const yTop = rect.top + rect.height * HOT_ZONE_TOP_RATIO;\n              const yBottom = rect.top + rect.height * HOT_ZONE_BOTTOM_RATIO;\n\n              const insideVerticalTrigger =\n                e.clientY >= yTop &&\n                e.clientY <= yBottom;\n\n              return insideHorizontalTrigger && insideVerticalTrigger;\n            }\n\n            function mouseIsOnCentralRightMapEdge(e) {\n              const rect = mapContainer.getBoundingClientRect();\n\n              const insideHorizontalTrigger =\n                e.clientX >= rect.right - EDGE_PX &&\n                e.clientX <= rect.right;\n\n              const yTop = rect.top + rect.height * HOT_ZONE_TOP_RATIO;\n              const yBottom = rect.top + rect.height * HOT_ZONE_BOTTOM_RATIO;\n\n              const insideVerticalTrigger =\n                e.clientY >= yTop &&\n                e.clientY <= yBottom;\n\n              return insideHorizontalTrigger && insideVerticalTrigger;\n            }\n\n            function bindMapInfoEvents() {\n              const mapInfoButton = document.getElementById('",
+          map_info_button_id,
+          "');\n              const mapInfoPanel = document.getElementById('",
+          map_info_panel_id,
+          "');\n              const closeMapInfo = document.getElementById('",
+          close_map_info_id,
+          "');\n\n              if (mapInfoButton && !mapInfoButton.dataset.bound) {\n                mapInfoButton.dataset.bound = 'true';\n\n                mapInfoButton.addEventListener('click', function(e) {\n                  e.stopPropagation();\n\n                  const panel = document.getElementById('",
+          map_info_panel_id,
+          "');\n\n                  if (panel) {\n                    panel.classList.toggle('open');\n                  }\n                });\n              }\n\n              if (mapInfoPanel && !mapInfoPanel.dataset.bound) {\n                mapInfoPanel.dataset.bound = 'true';\n\n                mapInfoPanel.addEventListener('click', function(e) {\n                  e.stopPropagation();\n                });\n              }\n\n              if (closeMapInfo && !closeMapInfo.dataset.bound) {\n                closeMapInfo.dataset.bound = 'true';\n\n                closeMapInfo.addEventListener('click', function(e) {\n                  e.stopPropagation();\n\n                  const panel = document.getElementById('",
+          map_info_panel_id,
+          "');\n\n                  if (panel) {\n                    panel.classList.remove('open');\n                  }\n                });\n              }\n            }\n\n            mapContainer.addEventListener('mousemove', function(e) {\n              if (mouseIsOnCentralLeftMapEdge(e)) {\n                openLeftMenu();\n              }\n\n              if (mouseIsOnCentralRightMapEdge(e)) {\n                openRightMenu();\n              }\n            });\n\n            mapContainer.addEventListener('click', function(e) {\n              if (\n                e.target.closest('#",
+          left_menu_id,
+          "') ||\n                e.target.closest('#",
+          right_menu_id,
+          "') ||\n                e.target.closest('#",
+          map_info_panel_id,
+          "') ||\n                e.target.closest('#",
+          map_info_button_id,
+          "')\n              ) {\n                return;\n              }\n\n              closeMenus();\n\n              const panel = document.getElementById('",
+          map_info_panel_id,
+          "');\n\n              if (panel) {\n                panel.classList.remove('open');\n              }\n            }, true);\n\n            mapContainer.querySelectorAll('.close-menu').forEach(function(btn) {\n              btn.addEventListener('click', function(e) {\n                e.stopPropagation();\n                closeMenus();\n              });\n            });\n\n            leftMenu.addEventListener('click', function(e) {\n              e.stopPropagation();\n            });\n\n            rightMenu.addEventListener('click', function(e) {\n              e.stopPropagation();\n            });\n\n            bindMapInfoEvents();\n\n            const observer = new MutationObserver(function() {\n              bindMapInfoEvents();\n            });\n\n            observer.observe(mapContainer, {\n              childList: true,\n              subtree: true\n            });\n\n          });\n        })();"
+        )
+
+        tags$script(HTML(js_code))
+      },
+
+      {
+        four_menu_js_code <- paste0(
+          "\n        (function() {\n",
+          "          document.addEventListener('DOMContentLoaded', function() {\n",
+          "            const EDGE_PX = 26;\n",
+          "            const HOT_ZONE_LEFT_RATIO = 0.35;\n",
+          "            const HOT_ZONE_RIGHT_RATIO = 0.65;\n\n",
+          "            const mapContainer = document.getElementById('", map_container_id, "');\n",
+          "            const leftMenu = document.getElementById('", left_menu_id, "');\n",
+          "            const rightMenu = document.getElementById('", right_menu_id, "');\n",
+          "            const topMenu = document.getElementById('", top_menu_id, "');\n",
+          "            const bottomMenu = document.getElementById('", bottom_menu_id, "');\n",
+          "            const mapInfoPanel = document.getElementById('", map_info_panel_id, "');\n",
+          "            const mapInfoButton = document.getElementById('", map_info_button_id, "');\n\n",
+          "            if (!mapContainer || !topMenu || !bottomMenu) {\n",
+          "              return;\n",
+          "            }\n\n",
+          "            function openTopMenu() {\n",
+          "              topMenu.classList.add('open');\n",
+          "            }\n\n",
+          "            function openBottomMenu() {\n",
+          "              bottomMenu.classList.add('open');\n",
+          "            }\n\n",
+          "            function closeTopBottomMenus() {\n",
+          "              topMenu.classList.remove('open');\n",
+          "              bottomMenu.classList.remove('open');\n",
+          "            }\n\n",
+          "            function mouseIsOnCentralTopMapEdge(e) {\n",
+          "              const rect = mapContainer.getBoundingClientRect();\n",
+          "              const xLeft = rect.left + rect.width * HOT_ZONE_LEFT_RATIO;\n",
+          "              const xRight = rect.left + rect.width * HOT_ZONE_RIGHT_RATIO;\n",
+          "              return (\n",
+          "                e.clientY >= rect.top &&\n",
+          "                e.clientY <= rect.top + EDGE_PX &&\n",
+          "                e.clientX >= xLeft &&\n",
+          "                e.clientX <= xRight\n",
+          "              );\n",
+          "            }\n\n",
+          "            function mouseIsOnCentralBottomMapEdge(e) {\n",
+          "              const rect = mapContainer.getBoundingClientRect();\n",
+          "              const xLeft = rect.left + rect.width * HOT_ZONE_LEFT_RATIO;\n",
+          "              const xRight = rect.left + rect.width * HOT_ZONE_RIGHT_RATIO;\n",
+          "              return (\n",
+          "                e.clientY >= rect.bottom - EDGE_PX &&\n",
+          "                e.clientY <= rect.bottom &&\n",
+          "                e.clientX >= xLeft &&\n",
+          "                e.clientX <= xRight\n",
+          "              );\n",
+          "            }\n\n",
+          "            mapContainer.addEventListener('mousemove', function(e) {\n",
+          "              if (mouseIsOnCentralTopMapEdge(e)) {\n",
+          "                openTopMenu();\n",
+          "              }\n\n",
+          "              if (mouseIsOnCentralBottomMapEdge(e)) {\n",
+          "                openBottomMenu();\n",
+          "              }\n",
+          "            });\n\n",
+          "            mapContainer.addEventListener('click', function(e) {\n",
+          "              if (\n",
+          "                e.target.closest('#", top_menu_id, "') ||\n",
+          "                e.target.closest('#", bottom_menu_id, "') ||\n",
+          "                e.target.closest('#", left_menu_id, "') ||\n",
+          "                e.target.closest('#", right_menu_id, "') ||\n",
+          "                e.target.closest('#", map_info_panel_id, "') ||\n",
+          "                e.target.closest('#", map_info_button_id, "')\n",
+          "              ) {\n",
+          "                return;\n",
+          "              }\n\n",
+          "              closeTopBottomMenus();\n",
+          "            }, true);\n\n",
+          "            topMenu.addEventListener('click', function(e) {\n",
+          "              e.stopPropagation();\n",
+          "            });\n\n",
+          "            bottomMenu.addEventListener('click', function(e) {\n",
+          "              e.stopPropagation();\n",
+          "            });\n\n",
+          "            topMenu.querySelectorAll('.close-menu').forEach(function(btn) {\n",
+          "              btn.addEventListener('click', function(e) {\n",
+          "                e.stopPropagation();\n",
+          "                topMenu.classList.remove('open');\n",
+          "              });\n",
+          "            });\n\n",
+          "            bottomMenu.querySelectorAll('.close-menu').forEach(function(btn) {\n",
+          "              btn.addEventListener('click', function(e) {\n",
+          "                e.stopPropagation();\n",
+          "                bottomMenu.classList.remove('open');\n",
+          "              });\n",
+          "            });\n",
+          "          });\n",
+          "        })();"
+        )
+
+        tags$script(HTML(four_menu_js_code))
+      }
+    ),
+
+    div(
+      id = map_container_id,
+
+      div(
+        id = left_menu_id,
+
+        div(
+          class = "menu-header",
+          div(class = "menu-title", "Mapa"),
+          tags$button(class = "close-menu", HTML("&times;"))
+        ),
+
+        div(
+          class = "menu-section",
+
+          radioButtons(
+            inputId = ns("crs_tipo"),
+            label = "Sistema de visualización",
+            choices = c(
+              "Mercator / EPSG:3857" = "mercator",
+              "WGS84 / EPSG:4326" = "wgs84"
+            ),
+            selected = CRS_INICIAL
+          )
+        ),
+
+        conditionalPanel(
+          condition = "input.crs_tipo == 'mercator'",
+          ns = ns,
+
+          div(
+            class = "menu-section",
+
+            selectInput(
+              inputId = ns("mapa_mercator"),
+              label = "Mapa de fondo Mercator",
+              choices = mercator_choices,
+              selected = mercator_choices[1]
+            )
+          )
+        ),
+
+        conditionalPanel(
+          condition = "input.crs_tipo == 'wgs84'",
+          ns = ns,
+
+          div(
+            class = "menu-section",
+
+            selectInput(
+              inputId = ns("mapa_wgs84"),
+              label = "Mapa de fondo WGS84",
+              choices = wgs84_choices,
+              selected = MAPA_WGS84_INICIAL
+            )
+          )
+        ),
+
+        div(
+          class = "menu-section",
+
+          radioButtons(
+            inputId = ns("mapa_continuo"),
+            label = "Mapa continuo",
+            choices = c(
+              "Sí" = "si",
+              "No" = "no"
+            ),
+            selected = MAPA_CONTINUO_INICIAL
+          )
+        ),
+
+        div(
+          class = "menu-section",
+
+          colourInput(
+            inputId = ns("color_fondo_mapa"),
+            label = "Color de fondo detrás del mapa",
+            value = COLOR_FONDO_MAPA_INICIAL,
+            allowTransparent = FALSE
+          )
+        ),
+
+        div(
+          class = "menu-section",
+
+          checkboxInput(
+            inputId = ns("mostrar_limites_internacionales"),
+            label = "Mostrar límites internacionales",
+            value = TRUE
+          ),
+
+          checkboxInput(
+            inputId = ns("mostrar_bordes_costeros"),
+            label = "Mostrar bordes costeros",
+            value = FALSE
+          ),
+
+          checkboxInput(
+            inputId = ns("mostrar_limites_subnacionales"),
+            label = "Mostrar límites internos administrativos",
+            value = FALSE
+          ),
+
+          colourInput(
+            inputId = ns("color_lineas"),
+            label = "Color de líneas",
+            value = COLOR_LINEAS_INICIAL,
+            allowTransparent = FALSE
+          ),
+
+          sliderInput(
+            inputId = ns("grosor_lineas"),
+            label = "Grosor de líneas",
+            min = 0.1,
+            max = 3,
+            value = GROSOR_LINEAS_INICIAL,
+            step = 0.1
+          )
+        ),
+
+        div(
+          class = "menu-section",
+
+          checkboxInput(
+            inputId = ns("mostrar_botones_mapa"),
+            label = "Mostrar botones del mapa",
+            value = TRUE
+          ),
+
+          div(
+            class = "help-text-small",
+            "El control de zoom permanece siempre visible."
+          )
+        )
+      ),
+
+      div(
+        id = right_menu_id,
+
+        div(
+          class = "menu-header",
+          div(class = "menu-title", "Datos"),
+          tags$button(class = "close-menu", HTML("&times;"))
+        ),
+
+        div(
+          class = "menu-section",
+          right_menu_ui
+        )
+      ),
+
+      div(
+        id = top_menu_id,
+
+        div(
+          class = "menu-header",
+          div(class = "menu-title", "Superior"),
+          tags$button(class = "close-menu", HTML("&times;"))
+        ),
+
+        div(
+          class = "menu-section",
+          top_menu_content
+        )
+      ),
+
+      div(
+        id = bottom_menu_id,
+
+        div(
+          class = "menu-header",
+          div(class = "menu-title", "Inferior"),
+          tags$button(class = "close-menu", HTML("&times;"))
+        ),
+
+        div(
+          class = "menu-section",
+          bottom_menu_content
+        )
+      ),
+
+      leafletOutput(ns("map")),
+
+      map_overlays_ui,
+
+      conditionalPanel(
+        condition = "input.mostrar_botones_mapa == true",
+        ns = ns,
+
+        tags$button(
+          id = map_info_button_id,
+          title = "Información del mapa",
+          HTML("i")
+        ),
+
+        div(
+          id = map_info_panel_id,
+
+          div(
+            class = "map-info-header",
+            div(class = "map-info-title", "Información del mapa"),
+            tags$button(id = close_map_info_id, HTML("&times;"))
+          ),
+
+          uiOutput(ns("info_mapa"))
+        )
+      )
+    )
+  )
+}
+
+# ============================================================
+# MÓDULO BASE MAP SERVER
+# ============================================================
+
+baseMapServer <- function(id) {
+  moduleServer(id, function(input, output, session) {
+
+    ZOOM_MINIMO <- 0
+    ZOOM_MAXIMO <- 22
+
+    ZOOM_SNAP <- 0.25
+    ZOOM_DELTA <- 0.25
+    WHEEL_PX_PER_ZOOM_LEVEL <- 180
+
+    LNG_INICIAL <- -17.197278
+    LAT_INICIAL <- 5.654295
+    ZOOM_INICIAL <- 2
+
+    ESCALA_CAPAS_VECTORIALES <- 50
+
+    panes <- list(
+      background = "backgroundPane",
+      base = "basePane",
+      raster = "rasterPane",
+      mask = "maskPane",
+      boundary = "boundaryPane",
+      vector = "vectorPane",
+      marker = "markerPane",
+      label = "labelPane"
+    )
+
+    mercator_maps <- list(
+      "OpenStreetMap" = list(
+        type = "xyz",
+        url = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        attribution = "&copy; OpenStreetMap contributors",
+        maxNativeZoom = 19
+      ),
+
+      "CartoDB Positron" = list(
+        type = "xyz",
+        url = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+        attribution = "&copy; OpenStreetMap contributors &copy; CARTO",
+        maxNativeZoom = 20
+      ),
+
+      "Esri World Imagery" = list(
+        type = "xyz",
+        url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attribution = "Tiles &copy; Esri",
+        maxNativeZoom = 19
+      )
+    )
+
+    wgs84_maps <- list(
+      "NASA GIBS Blue Marble NG" = list(
+        type = "wms",
+        url = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi",
+        layers = "BlueMarble_NextGeneration",
+        attribution = "NASA GIBS",
+        format = "image/jpeg",
+        transparent = FALSE,
+        version = "1.1.1",
+        maxNativeZoom = 8
+      ),
+
+      "Mapa escuela clásico" = list(
+        type = "school",
+        ocean = "#b9dcf7",
+        land = "#f2e3b3",
+        country_border = "#777777"
+      ),
+
+      "Mapa escuela pastel" = list(
+        type = "school",
+        ocean = "#d8eef7",
+        land = "#d9e8c3",
+        country_border = "#8a9a78"
+      ),
+
+      "Mapa escuela gris" = list(
+        type = "school",
+        ocean = "#f2f2f2",
+        land = "#d9d9d9",
+        country_border = "#888888"
+      ),
+
+      "EOX Sentinel-2 Cloudless 2023 - WGS84" = list(
+        type = "xyz",
+        url = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023/default/WGS84/{z}/{y}/{x}.jpg",
+        attribution = "Sentinel-2 cloudless by EOX",
+        maxNativeZoom = 13
+      ),
+
+      "NASA GIBS VIIRS luces nocturnas 2012" = list(
+        type = "wms",
+        url = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi",
+        layers = "VIIRS_CityLights_2012",
+        attribution = "NASA GIBS",
+        format = "image/jpeg",
+        transparent = FALSE,
+        version = "1.1.1",
+        maxNativeZoom = 8
+      ),
+
+      "OSM WMS - terrestris calles/rutas" = list(
+        type = "wms",
+        url = "https://ows.terrestris.de/osm/service?",
+        layers = "OSM-WMS",
+        attribution = "OpenStreetMap, Natural Earth, GEBCO, terrestris",
+        format = "image/png",
+        transparent = FALSE,
+        version = "1.1.1",
+        maxNativeZoom = 19
+      )
+    )
+
+    cache_vectorial <- new.env(parent = emptyenv())
+    cache_paises_escuela <- new.env(parent = emptyenv())
+
+    sf_vacio <- function(crs = 4326) {
+      st_sf(
+        geometry = st_sfc(crs = crs)
+      )
+    }
+
+    limpiar_sf <- function(x) {
+      if (is.null(x) || nrow(x) == 0) {
+        return(sf_vacio())
+      }
+
+      x <- st_transform(x, 4326)
+      x <- st_make_valid(x)
+      x <- st_zm(x, drop = TRUE, what = "ZM")
+
+      x
+    }
+
+    obtener_paises_escuela <- function() {
+      if (exists("paises_escuela", envir = cache_paises_escuela, inherits = FALSE)) {
+        return(get("paises_escuela", envir = cache_paises_escuela))
+      }
+
+      paises <- tryCatch(
+        {
+          ne_countries(
+            scale = 110,
+            returnclass = "sf"
+          )
+        },
+        error = function(e) {
+          sf_vacio()
+        }
+      )
+
+      paises <- limpiar_sf(paises)
+
+      assign("paises_escuela", paises, envir = cache_paises_escuela)
+
+      paises
+    }
+
+    obtener_limites_internacionales <- function() {
+      nombre_cache <- "limites_internacionales"
+
+      if (exists(nombre_cache, envir = cache_vectorial, inherits = FALSE)) {
+        return(get(nombre_cache, envir = cache_vectorial))
+      }
+
+      capa <- tryCatch(
+        {
+          ne_download(
+            scale = ESCALA_CAPAS_VECTORIALES,
+            type = "admin_0_boundary_lines_land",
+            category = "cultural",
+            returnclass = "sf"
+          )
+        },
+        error = function(e) {
+          sf_vacio()
+        }
+      )
+
+      capa <- limpiar_sf(capa)
+
+      assign(nombre_cache, capa, envir = cache_vectorial)
+
+      capa
+    }
+
+    obtener_bordes_costeros <- function() {
+      nombre_cache <- "bordes_costeros"
+
+      if (exists(nombre_cache, envir = cache_vectorial, inherits = FALSE)) {
+        return(get(nombre_cache, envir = cache_vectorial))
+      }
+
+      capa <- tryCatch(
+        {
+          ne_download(
+            scale = ESCALA_CAPAS_VECTORIALES,
+            type = "coastline",
+            category = "physical",
+            returnclass = "sf"
+          )
+        },
+        error = function(e) {
+          sf_vacio()
+        }
+      )
+
+      capa <- limpiar_sf(capa)
+
+      assign(nombre_cache, capa, envir = cache_vectorial)
+
+      capa
+    }
+
+    obtener_limites_subnacionales <- function() {
+      nombre_cache <- "limites_subnacionales"
+
+      if (exists(nombre_cache, envir = cache_vectorial, inherits = FALSE)) {
+        return(get(nombre_cache, envir = cache_vectorial))
+      }
+
+      capa <- tryCatch(
+        {
+          ne_download(
+            scale = ESCALA_CAPAS_VECTORIALES,
+            type = "admin_1_states_provinces_lines",
+            category = "cultural",
+            returnclass = "sf"
+          )
+        },
+        error = function(e) {
+          sf_vacio()
+        }
+      )
+
+      capa <- limpiar_sf(capa)
+
+      assign(nombre_cache, capa, envir = cache_vectorial)
+
+      capa
+    }
+
+    agregar_panes <- function(mapa) {
+      mapa |>
+        addMapPane(panes$background, zIndex = 100) |>
+        addMapPane(panes$base, zIndex = 200) |>
+        addMapPane(panes$raster, zIndex = 300) |>
+        addMapPane(panes$mask, zIndex = 350) |>
+        addMapPane(panes$boundary, zIndex = 450) |>
+        addMapPane(panes$vector, zIndex = 500) |>
+        addMapPane(panes$marker, zIndex = 600) |>
+        addMapPane(panes$label, zIndex = 650)
+    }
+
+    agregar_mapa_escuela <- function(mapa, mapa_base) {
+      paises <- obtener_paises_escuela()
+
+      mapa <- mapa |>
+        addRectangles(
+          lng1 = -180,
+          lat1 = -90,
+          lng2 = 180,
+          lat2 = 90,
+          fillColor = mapa_base$ocean,
+          fillOpacity = 1,
+          color = mapa_base$ocean,
+          weight = 0,
+          group = "mapa_base",
+          options = pathOptions(pane = panes$base)
+        )
+
+      if (nrow(paises) > 0) {
+        mapa <- mapa |>
+          addPolygons(
+            data = paises,
+            fillColor = mapa_base$land,
+            fillOpacity = 1,
+            color = mapa_base$country_border,
+            weight = 0.5,
+            opacity = 0.9,
+            group = "mapa_base",
+            options = pathOptions(pane = panes$base)
+          )
+      }
+
+      mapa
+    }
+
+    agregar_mapa_base <- function(mapa, mapa_base, no_wrap) {
+      if (identical(mapa_base$type, "xyz")) {
+        mapa <- mapa |>
+          addTiles(
+            urlTemplate = mapa_base$url,
+            attribution = "",
+            options = tileOptions(
+              minZoom = ZOOM_MINIMO,
+              maxZoom = ZOOM_MAXIMO,
+              maxNativeZoom = mapa_base$maxNativeZoom,
+              noWrap = no_wrap,
+              crossOrigin = TRUE,
+              pane = panes$base
+            ),
+            group = "mapa_base"
+          )
+
+      } else if (identical(mapa_base$type, "wms")) {
+        wms_options <- list(
+          format = mapa_base$format,
+          transparent = mapa_base$transparent,
+          version = mapa_base$version,
+          minZoom = ZOOM_MINIMO,
+          maxZoom = ZOOM_MAXIMO,
+          noWrap = no_wrap,
+          pane = panes$base
+        )
+
+        mapa <- mapa |>
+          addWMSTiles(
+            baseUrl = mapa_base$url,
+            layers = mapa_base$layers,
+            attribution = "",
+            options = do.call(WMSTileOptions, wms_options),
+            group = "mapa_base"
+          )
+
+      } else if (identical(mapa_base$type, "school")) {
+        mapa <- agregar_mapa_escuela(
+          mapa = mapa,
+          mapa_base = mapa_base
+        )
+      }
+
+      mapa
+    }
+
+    agregar_lineas_vectoriales <- function(
+    mapa,
+    mostrar_limites_internacionales,
+    mostrar_bordes_costeros,
+    mostrar_limites_subnacionales,
+    color,
+    grosor
+    ) {
+      if (isTRUE(mostrar_limites_internacionales)) {
+        capa <- obtener_limites_internacionales()
+
+        if (nrow(capa) > 0) {
+          mapa <- mapa |>
+            addPolylines(
+              data = capa,
+              color = color,
+              weight = grosor,
+              opacity = 0.9,
+              group = "limites_internacionales",
+              options = pathOptions(pane = panes$boundary)
+            )
+        }
+      }
+
+      if (isTRUE(mostrar_bordes_costeros)) {
+        capa <- obtener_bordes_costeros()
+
+        if (nrow(capa) > 0) {
+          mapa <- mapa |>
+            addPolylines(
+              data = capa,
+              color = color,
+              weight = grosor,
+              opacity = 0.9,
+              group = "bordes_costeros",
+              options = pathOptions(pane = panes$boundary)
+            )
+        }
+      }
+
+      if (isTRUE(mostrar_limites_subnacionales)) {
+        capa <- obtener_limites_subnacionales()
+
+        if (nrow(capa) > 0) {
+          mapa <- mapa |>
+            addPolylines(
+              data = capa,
+              color = color,
+              weight = grosor,
+              opacity = 0.9,
+              group = "limites_subnacionales",
+              options = pathOptions(pane = panes$boundary)
+            )
+        }
+      }
+
+      mapa
+    }
+
+    vista_actual <- reactiveValues(
+      lng = LNG_INICIAL,
+      lat = LAT_INICIAL,
+      zoom = ZOOM_INICIAL
+    )
+
+    map_version <- reactiveVal(0)
+
+    observeEvent(input$map_center, {
+      vista_actual$lng <- input$map_center$lng
+      vista_actual$lat <- input$map_center$lat
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$map_zoom, {
+      vista_actual$zoom <- input$map_zoom
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$color_fondo_mapa, {
+      session$sendCustomMessage(
+        type = session$ns("setMapBgColor"),
+        message = input$color_fondo_mapa
+      )
+    }, ignoreInit = FALSE)
+
+    mapa_base_actual <- reactive({
+      req(input$crs_tipo)
+
+      if (input$crs_tipo == "mercator") {
+        mapa_nombre <- input$mapa_mercator
+
+        if (is.null(mapa_nombre) || !mapa_nombre %in% names(mercator_maps)) {
+          mapa_nombre <- names(mercator_maps)[1]
+        }
+
+        return(mapa_nombre)
+      }
+
+      if (input$crs_tipo == "wgs84") {
+        mapa_nombre <- input$mapa_wgs84
+
+        if (is.null(mapa_nombre) || !mapa_nombre %in% names(wgs84_maps)) {
+          mapa_nombre <- names(wgs84_maps)[1]
+        }
+
+        return(mapa_nombre)
+      }
+    })
+
+    actualizar_capas_lineales <- function() {
+      req(input$color_lineas)
+      req(input$grosor_lineas)
+
+      proxy <- leafletProxy("map", session = session) |>
+        clearGroup("limites_internacionales") |>
+        clearGroup("bordes_costeros") |>
+        clearGroup("limites_subnacionales")
+
+      proxy <- agregar_lineas_vectoriales(
+        mapa = proxy,
+        mostrar_limites_internacionales = isTRUE(input$mostrar_limites_internacionales),
+        mostrar_bordes_costeros = isTRUE(input$mostrar_bordes_costeros),
+        mostrar_limites_subnacionales = isTRUE(input$mostrar_limites_subnacionales),
+        color = input$color_lineas,
+        grosor = input$grosor_lineas
+      )
+
+      invisible(proxy)
+    }
+
+    output$map <- renderLeaflet({
+      req(input$crs_tipo)
+      req(input$mapa_continuo)
+
+      mapa_es_continuo <- input$mapa_continuo == "si"
+
+      no_wrap <- !mapa_es_continuo
+      world_copy_jump <- mapa_es_continuo
+
+      lng_actual <- isolate(vista_actual$lng)
+      lat_actual <- isolate(vista_actual$lat)
+      zoom_actual <- isolate(vista_actual$zoom)
+
+      if (input$crs_tipo == "mercator") {
+        mapa_nombre <- isolate(input$mapa_mercator)
+
+        if (is.null(mapa_nombre) || !mapa_nombre %in% names(mercator_maps)) {
+          mapa_nombre <- names(mercator_maps)[1]
+        }
+
+        mapa_base <- mercator_maps[[mapa_nombre]]
+
+        max_bounds_actual <- if (!mapa_es_continuo) {
+          list(
+            list(-85, -180),
+            list(85, 180)
+          )
+        } else {
+          NULL
+        }
+
+        max_bounds_viscosity_actual <- if (!mapa_es_continuo) {
+          1.0
+        } else {
+          0.0
+        }
+
+        mapa <- leaflet(
+          options = leafletOptions(
+            crs = leafletCRS(crsClass = "L.CRS.EPSG3857"),
+            zoomControl = TRUE,
+            worldCopyJump = world_copy_jump,
+            zoomSnap = ZOOM_SNAP,
+            zoomDelta = ZOOM_DELTA,
+            wheelPxPerZoomLevel = WHEEL_PX_PER_ZOOM_LEVEL,
+            minZoom = ZOOM_MINIMO,
+            maxZoom = ZOOM_MAXIMO,
+            maxBounds = max_bounds_actual,
+            maxBoundsViscosity = max_bounds_viscosity_actual
+          )
+        )
+
+        mapa <- agregar_panes(mapa)
+
+        mapa <- agregar_mapa_base(
+          mapa = mapa,
+          mapa_base = mapa_base,
+          no_wrap = no_wrap
+        )
+
+      } else {
+        mapa_nombre <- isolate(input$mapa_wgs84)
+
+        if (is.null(mapa_nombre) || !mapa_nombre %in% names(wgs84_maps)) {
+          mapa_nombre <- names(wgs84_maps)[1]
+        }
+
+        mapa_base <- wgs84_maps[[mapa_nombre]]
+
+        max_bounds_actual <- if (!mapa_es_continuo) {
+          list(
+            list(-90, -180),
+            list(90, 180)
+          )
+        } else {
+          NULL
+        }
+
+        max_bounds_viscosity_actual <- if (!mapa_es_continuo) {
+          1.0
+        } else {
+          0.0
+        }
+
+        mapa <- leaflet(
+          options = leafletOptions(
+            crs = leafletCRS(crsClass = "L.CRS.EPSG4326"),
+            zoomControl = TRUE,
+            worldCopyJump = world_copy_jump,
+            zoomSnap = ZOOM_SNAP,
+            zoomDelta = ZOOM_DELTA,
+            wheelPxPerZoomLevel = WHEEL_PX_PER_ZOOM_LEVEL,
+            minZoom = ZOOM_MINIMO,
+            maxZoom = ZOOM_MAXIMO,
+            maxBounds = max_bounds_actual,
+            maxBoundsViscosity = max_bounds_viscosity_actual
+          )
+        )
+
+        mapa <- agregar_panes(mapa)
+
+        mapa <- agregar_mapa_base(
+          mapa = mapa,
+          mapa_base = mapa_base,
+          no_wrap = no_wrap
+        )
+      }
+
+      mapa <- agregar_lineas_vectoriales(
+        mapa = mapa,
+        mostrar_limites_internacionales = isTRUE(isolate(input$mostrar_limites_internacionales)),
+        mostrar_bordes_costeros = isTRUE(isolate(input$mostrar_bordes_costeros)),
+        mostrar_limites_subnacionales = isTRUE(isolate(input$mostrar_limites_subnacionales)),
+        color = isolate(input$color_lineas),
+        grosor = isolate(input$grosor_lineas)
+      )
+
+      mapa_final <- mapa |>
+        setView(
+          lng = lng_actual,
+          lat = lat_actual,
+          zoom = zoom_actual
+        )
+
+      session$onFlushed(
+        function() {
+          map_version(isolate(map_version()) + 1)
+        },
+        once = TRUE
+      )
+
+      mapa_final
+    })
+
+    observeEvent(input$mapa_mercator, {
+      if (!identical(input$crs_tipo, "mercator")) {
+        return()
+      }
+
+      mapa_nombre <- input$mapa_mercator
+
+      if (is.null(mapa_nombre) || !mapa_nombre %in% names(mercator_maps)) {
+        return()
+      }
+
+      mapa_base <- mercator_maps[[mapa_nombre]]
+      mapa_es_continuo <- input$mapa_continuo == "si"
+      no_wrap <- !mapa_es_continuo
+
+      proxy <- leafletProxy("map", session = session) |>
+        clearGroup("mapa_base")
+
+      agregar_mapa_base(
+        mapa = proxy,
+        mapa_base = mapa_base,
+        no_wrap = no_wrap
+      )
+
+      actualizar_capas_lineales()
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$mapa_wgs84, {
+      if (!identical(input$crs_tipo, "wgs84")) {
+        return()
+      }
+
+      mapa_nombre <- input$mapa_wgs84
+
+      if (is.null(mapa_nombre) || !mapa_nombre %in% names(wgs84_maps)) {
+        return()
+      }
+
+      mapa_base <- wgs84_maps[[mapa_nombre]]
+      mapa_es_continuo <- input$mapa_continuo == "si"
+      no_wrap <- !mapa_es_continuo
+
+      proxy <- leafletProxy("map", session = session) |>
+        clearGroup("mapa_base")
+
+      agregar_mapa_base(
+        mapa = proxy,
+        mapa_base = mapa_base,
+        no_wrap = no_wrap
+      )
+
+      actualizar_capas_lineales()
+    }, ignoreInit = TRUE)
+
+    observeEvent(
+      list(
+        input$mostrar_limites_internacionales,
+        input$mostrar_bordes_costeros,
+        input$mostrar_limites_subnacionales,
+        input$color_lineas,
+        input$grosor_lineas
+      ),
+      {
+        actualizar_capas_lineales()
+      },
+      ignoreInit = TRUE
+    )
+
+    output$info_mapa <- renderUI({
+      req(input$crs_tipo)
+      req(input$mapa_continuo)
+
+      nombre_proyeccion <- if (input$crs_tipo == "mercator") {
+        "Mercator / EPSG:3857"
+      } else {
+        "WGS84 / EPSG:4326"
+      }
+
+      nombre_mapa_base <- mapa_base_actual()
+
+      mapa_continuo_txt <- if (input$mapa_continuo == "si") {
+        "Sí"
+      } else {
+        "No"
+      }
+
+      tagList(
+        div(
+          class = "info-row",
+          span(class = "info-label", "Proyección: "),
+          span(nombre_proyeccion)
+        ),
+
+        div(
+          class = "info-row",
+          span(class = "info-label", "Mapa de fondo: "),
+          span(nombre_mapa_base)
+        ),
+
+        div(
+          class = "info-row",
+          span(class = "info-label", "Zoom: "),
+          span(round(vista_actual$zoom, 2))
+        ),
+
+        div(
+          class = "info-row",
+          span(class = "info-label", "Centro longitud: "),
+          span(round(vista_actual$lng, 6))
+        ),
+
+        div(
+          class = "info-row",
+          span(class = "info-label", "Centro latitud: "),
+          span(round(vista_actual$lat, 6))
+        ),
+
+        div(
+          class = "info-row",
+          span(class = "info-label", "Mapa continuo: "),
+          span(mapa_continuo_txt)
+        )
+      )
+    })
+
+    outputOptions(output, "info_mapa", suspendWhenHidden = FALSE)
+
+    list(
+      proxy = function() {
+        leafletProxy("map", session = session)
+      },
+      output_id = session$ns("map"),
+      png_overlay_handler = session$ns("setPngOverlay"),
+      crs = reactive(input$crs_tipo),
+      center = reactive({
+        list(
+          lng = vista_actual$lng,
+          lat = vista_actual$lat
+        )
+      }),
+      zoom = reactive(vista_actual$zoom),
+      version = reactive(map_version()),
+      panes = panes
+    )
+  })
+}
+
+# ============================================================
+# MÓDULO MULTI PNG OVERLAY UI
+# ============================================================
+
+pngOverlayUI <- function(id) {
+  ns <- NS(id)
+
+  tagList(
+    uiOutput(ns("layer_checkboxes"))
+  )
+}
+
+# ============================================================
+# MÓDULO MULTI PNG OVERLAY SERVER
+# ============================================================
+
+pngOverlayServer <- function(
+    id,
+    map,
+    layers,
+    default_resource_prefix = PNG_RESOURCE_PREFIX
+) {
+  moduleServer(id, function(input, output, session) {
+
+    previous_groups <- reactiveVal(character())
+
+    resolve_value <- function(x) {
+      if (is.function(x)) {
+        return(x())
+      }
+
+      x
+    }
+
+    checkbox_id <- function(layer_id) {
+      paste0("mostrar_", layer_id)
+    }
+
+    sanitize_layer_id <- function(x) {
+      gsub("[^A-Za-z0-9_]", "_", x)
+    }
+
+    get_layer_id <- function(layer) {
+      sanitize_layer_id(layer$id)
+    }
+
+    get_layer_label <- function(layer) {
+      layer$label %||% layer$id
+    }
+
+    get_layer_group <- function(layer) {
+      layer$group %||% paste0("png_", get_layer_id(layer))
+    }
+
+    get_layer_layer_id <- function(layer) {
+      layer$layer_id %||% paste0("png_", get_layer_id(layer), "_current")
+    }
+
+    get_layer_pane <- function(layer) {
+      pane_key <- layer$pane %||% "raster"
+
+      if (pane_key %in% names(map$panes)) {
+        return(map$panes[[pane_key]])
+      }
+
+      pane_key
+    }
+
+    get_layer_visible_default <- function(layer) {
+      layer$visible %||% TRUE
+    }
+
+    get_layer_current_path <- function(layer) {
+      crs_actual <- map$crs()
+
+      if (identical(crs_actual, "wgs84")) {
+        return(resolve_value(layer$wgs84_path))
+      }
+
+      if (identical(crs_actual, "mercator")) {
+        return(resolve_value(layer$mercator_path))
+      }
+
+      NULL
+    }
+
+    get_layer_current_bounds <- function(layer) {
+      crs_actual <- map$crs()
+
+      if (identical(crs_actual, "wgs84")) {
+        return(
+          layer$wgs84_bounds %||%
+            list(
+              c(-90, -180),
+              c(90, 180)
+            )
+        )
+      }
+
+      if (identical(crs_actual, "mercator")) {
+        return(
+          layer$mercator_bounds %||%
+            list(
+              c(-85.05112878, -180),
+              c(85.05112878, 180)
+            )
+        )
+      }
+
+      NULL
+    }
+
+    path_to_resource_url_local <- function(path, resource_prefix) {
+      path_to_resource_url(path)
+    }
+
+    is_layer_visible <- function(layer) {
+      id <- get_layer_id(layer)
+      current_value <- input[[checkbox_id(id)]]
+
+      if (is.null(current_value)) {
+        return(isTRUE(get_layer_visible_default(layer)))
+      }
+
+      isTRUE(current_value)
+    }
+
+    send_clear_layer <- function(group, layer_id = group) {
+      session$sendCustomMessage(
+        type = map$png_overlay_handler,
+        message = list(
+          map_id = map$output_id,
+          group = group,
+          layer_id = layer_id,
+          clear_only = TRUE
+        )
+      )
+
+      invisible(NULL)
+    }
+
+    send_layer <- function(layer) {
+      group <- get_layer_group(layer)
+      layer_id_value <- get_layer_layer_id(layer)
+
+      if (!is_layer_visible(layer)) {
+        send_clear_layer(
+          group = group,
+          layer_id = layer_id_value
+        )
+
+        return(invisible(NULL))
+      }
+
+      png_path <- get_layer_current_path(layer)
+      bounds <- get_layer_current_bounds(layer)
+
+      if (
+        is.null(png_path) ||
+        !file.exists(png_path) ||
+        is.null(bounds)
+      ) {
+        send_clear_layer(
+          group = group,
+          layer_id = layer_id_value
+        )
+
+        return(invisible(NULL))
+      }
+
+      resource_prefix <- layer$resource_prefix %||% default_resource_prefix
+
+      png_url <- path_to_resource_url_local(
+        path = png_path,
+        resource_prefix = resource_prefix
+      )
+
+      session$sendCustomMessage(
+        type = map$png_overlay_handler,
+        message = list(
+          map_id = map$output_id,
+          url = png_url,
+          bounds = bounds,
+          pane = get_layer_pane(layer),
+          group = group,
+          layer_id = layer_id_value,
+          clear_only = FALSE
+        )
+      )
+
+      invisible(NULL)
+    }
+
+    output$layer_checkboxes <- renderUI({
+      layer_list <- layers()
+
+      if (is.null(layer_list) || length(layer_list) == 0) {
+        return(
+          div(
+            style = "font-size:12px; color:#777; margin-top:8px;",
+            "No hay capas disponibles."
+          )
+        )
+      }
+
+      tagList(
+        lapply(layer_list, function(layer) {
+          id <- get_layer_id(layer)
+          current_value <- input[[checkbox_id(id)]]
+
+          if (is.null(current_value)) {
+            current_value <- isTRUE(get_layer_visible_default(layer))
+          }
+
+          checkboxInput(
+            inputId = session$ns(checkbox_id(id)),
+            label = paste0("Mostrar ", get_layer_label(layer)),
+            value = current_value
+          )
+        })
+      )
+    })
+
+    observe({
+      layer_list <- layers()
+      map$version()
+
+      if (is.null(layer_list)) {
+        layer_list <- list()
+      }
+
+      current_groups <- unlist(
+        lapply(
+          layer_list,
+          function(layer) {
+            id <- get_layer_id(layer)
+            input[[checkbox_id(id)]]
+            get_layer_group(layer)
+          }
+        ),
+        use.names = FALSE
+      )
+
+      old_groups <- previous_groups()
+      removed_groups <- setdiff(old_groups, current_groups)
+
+      invisible(
+        lapply(
+          removed_groups,
+          function(group) {
+            send_clear_layer(group = group)
+          }
+        )
+      )
+
+      previous_groups(unique(current_groups))
+
+      invisible(
+        lapply(
+          layer_list,
+          function(layer) {
+            send_layer(layer)
+          }
+        )
+      )
+    })
+  })
+}
+
+# ============================================================
+# UI APP COMPLETA
+# ============================================================
+
+ui <- bootstrapPage(
+  tags$style(HTML("
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .map-floating-layer {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 7600;
+      pointer-events: none;
+    }
+
+    .map-floating-panel {
+      position: absolute;
+      background: rgba(255, 255, 255, 0.97);
+      border-radius: 10px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.30);
+      padding: 0;
+      font-size: 13px;
+      pointer-events: auto;
+      resize: both;
+      overflow: auto;
+      min-width: 260px;
+      min-height: 180px;
+      max-width: calc(100% - 32px);
+      max-height: calc(100% - 32px);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .map-floating-panel-title {
+      font-weight: bold;
+      border-bottom: 1px solid #ddd;
+      padding: 8px 10px;
+      background: rgba(248, 248, 248, 0.98);
+      border-radius: 10px 10px 0 0;
+      cursor: move;
+      user-select: none;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .map-floating-panel-title-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .map-floating-panel-close {
+      border: none;
+      background: #eeeeee;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      cursor: pointer;
+      font-size: 18px;
+      line-height: 22px;
+      flex: 0 0 auto;
+    }
+
+    .map-floating-panel-close:hover {
+      background: #dddddd;
+    }
+
+    .sheet-section {
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #dddddd;
+    }
+
+    .sheet-section-title {
+      font-weight: bold;
+      font-size: 15px;
+      margin-bottom: 8px;
+    }
+
+    .map-floating-panel-content {
+      padding: 10px;
+      overflow: auto;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .plot-frame {
+      width: 100%;
+      height: 100%;
+      min-height: 220px;
+      border: none;
+      background: white;
+    }
+
+    .plot-image {
+      width: 100%;
+      height: auto;
+      display: block;
+      background: white;
+    }
+
+    .map-bottom-zocalo {
+      position: absolute;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      z-index: 7700;
+      min-width: 420px;
+      max-width: calc(100% - 80px);
+      background: rgba(20, 20, 20, 0.78);
+      color: white;
+      border-radius: 999px;
+      padding: 10px 18px;
+      font-size: 14px;
+      text-align: center;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+      pointer-events: none;
+    }
+
+    .info-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      background: white;
+    }
+
+    .info-table th,
+    .info-table td {
+      border: 1px solid #dddddd;
+      padding: 4px 6px;
+      vertical-align: top;
+    }
+
+    .info-table th {
+      background: #f2f2f2;
+      font-weight: bold;
+    }
+  ")),
+
+  tags$script(HTML("
+    (function() {
+      document.addEventListener('DOMContentLoaded', function() {
+        const panelState = {};
+        let zCounter = 7800;
+
+        function px(value, fallback) {
+          if (value === null || value === undefined || value === '') {
+            return fallback;
+          }
+          return value;
+        }
+
+        function clamp(value, min, max) {
+          return Math.max(min, Math.min(max, value));
+        }
+
+        function bringToFront(panel) {
+          zCounter += 1;
+          panel.style.zIndex = String(zCounter);
+        }
+
+        function savePanelState(panel) {
+          if (!panel.id) {
+            return;
+          }
+
+          const rect = panel.getBoundingClientRect();
+
+          panelState[panel.id] = panelState[panel.id] || {};
+          panelState[panel.id].left = panel.style.left;
+          panelState[panel.id].top = panel.style.top;
+          panelState[panel.id].width = Math.round(rect.width) + 'px';
+          panelState[panel.id].height = Math.round(rect.height) + 'px';
+        }
+
+        function applyPanelState(panel) {
+          if (!panel.id) {
+            return;
+          }
+
+          const state = panelState[panel.id] || {};
+
+          panel.style.left = px(state.left, panel.dataset.defaultLeft || panel.style.left || '16px');
+          panel.style.top = px(state.top, panel.dataset.defaultTop || panel.style.top || '72px');
+          panel.style.width = px(state.width, panel.dataset.defaultWidth || panel.style.width || '440px');
+          panel.style.height = px(state.height, panel.dataset.defaultHeight || panel.style.height || '320px');
+        }
+
+        function initFloatingPanel(panel) {
+          if (!panel || panel.dataset.dragResizeBound === 'true') {
+            return;
+          }
+
+          panel.dataset.dragResizeBound = 'true';
+          applyPanelState(panel);
+
+          const handle = panel.querySelector('.map-floating-panel-title') || panel;
+          const closeButton = panel.querySelector('.map-floating-panel-close');
+
+          if (closeButton && !closeButton.dataset.closeBound) {
+            closeButton.dataset.closeBound = 'true';
+            closeButton.addEventListener('click', function(e) {
+              e.preventDefault();
+              e.stopPropagation();
+
+              const closeInputId = closeButton.dataset.closeInput;
+
+              if (closeInputId) {
+                const input = document.getElementById(closeInputId);
+
+                if (input && input.checked) {
+                  input.click();
+                } else if (window.Shiny) {
+                  Shiny.setInputValue(closeInputId, false, {priority: 'event'});
+                }
+              } else {
+                panel.style.display = 'none';
+              }
+            });
+          }
+
+          panel.addEventListener('mousedown', function() {
+            bringToFront(panel);
+          });
+
+          handle.addEventListener('mousedown', function(e) {
+            if (
+              e.target.closest('button') ||
+              e.target.closest('input') ||
+              e.target.closest('select') ||
+              e.target.closest('textarea') ||
+              e.target.closest('a')
+            ) {
+              return;
+            }
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            bringToFront(panel);
+
+            const layer = panel.closest('.map-floating-layer') || panel.parentElement;
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const startLeft = panel.offsetLeft;
+            const startTop = panel.offsetTop;
+
+            function onMove(ev) {
+              const dx = ev.clientX - startX;
+              const dy = ev.clientY - startY;
+
+              const maxLeft = Math.max(0, layer.clientWidth - panel.offsetWidth - 8);
+              const maxTop = Math.max(0, layer.clientHeight - panel.offsetHeight - 8);
+
+              panel.style.left = clamp(startLeft + dx, 8, maxLeft) + 'px';
+              panel.style.top = clamp(startTop + dy, 8, maxTop) + 'px';
+
+              savePanelState(panel);
+            }
+
+            function onUp() {
+              document.removeEventListener('mousemove', onMove);
+              document.removeEventListener('mouseup', onUp);
+              savePanelState(panel);
+            }
+
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+          });
+
+          if (window.ResizeObserver) {
+            const resizeObserver = new ResizeObserver(function() {
+              savePanelState(panel);
+            });
+
+            resizeObserver.observe(panel);
+          }
+        }
+
+        function initAllFloatingPanels() {
+          document.querySelectorAll('.draggable-resizable-panel').forEach(initFloatingPanel);
+        }
+
+        initAllFloatingPanels();
+
+        const observer = new MutationObserver(function() {
+          initAllFloatingPanels();
+        });
+
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true
+        });
+      });
+    })();
+  ")),
+
+  baseMapUI(
+    id = "mapa",
+    height = "100vh",
+
+    top_menu_ui = tagList(
+      div(
+        class = "help-text-small",
+        "Por ahora este menú queda reservado para próximos controles superiores."
+      )
+    ),
+
+    bottom_menu_ui = tagList(
+      div(
+        class = "help-text-small",
+        "Por ahora este menú queda reservado para próximos controles inferiores."
+      )
+    ),
+
+    right_menu_ui = tagList(
+      selectInput(
+        inputId = "lstf_folder",
+        label = "Subcarpeta LSTF",
+        choices = lstf_folder_choices,
+        selected = lstf_selected_default,
+        width = "100%"
+      ),
+
+      selectInput(
+        inputId = "png_key",
+        label = "Hora de imagen procesada",
+        choices = png_choices,
+        selected = png_selected_default,
+        width = "100%"
+      ),
+
+      div(
+        class = "menu-section",
+        strong("Capas del mapa"),
+        pngOverlayUI("png_layer")
+      ),
+
+      div(
+        class = "menu-section",
+        strong("Animación"),
+        div(
+          style = "
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            margin-top: 12px;
+          ",
+
+          actionButton(
+            inputId = "png_first",
+            label = "First",
+            width = "100%"
+          ),
+
+          actionButton(
+            inputId = "png_previous",
+            label = "Anterior",
+            width = "100%"
+          ),
+
+          actionButton(
+            inputId = "png_play",
+            label = "Play",
+            width = "100%"
+          ),
+
+          actionButton(
+            inputId = "png_pause",
+            label = "Pausa",
+            width = "100%"
+          ),
+
+          actionButton(
+            inputId = "png_next",
+            label = "Siguiente",
+            width = "100%"
+          ),
+
+          actionButton(
+            inputId = "png_last",
+            label = "Last",
+            width = "100%"
+          )
+        ),
+
+        checkboxInput(
+          inputId = "png_loop",
+          label = "Repetir en bucle",
+          value = TRUE
+        ),
+
+        numericInput(
+          inputId = "png_play_delay",
+          label = "Delay entre imágenes al usar Play (segundos)",
+          value = 1,
+          min = 0.1,
+          max = 60,
+          step = 0.1,
+          width = "100%"
+        )
+      ),
+
+      div(
+        class = "menu-section",
+        strong("Elementos visibles"),
+
+        checkboxInput(
+          inputId = "show_zocalo_info",
+          label = "Mostrar zócalo de información",
+          value = TRUE
+        ),
+
+        checkboxInput(
+          inputId = "show_stats_sheet",
+          label = "Mostrar sábana completa de estadísticas e información",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_histogram",
+          label = "Mostrar histograma",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_boxplot",
+          label = "Mostrar boxplot",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_general_info",
+          label = "Mostrar tabla General Info",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_pixel_info",
+          label = "Mostrar tabla Pixel Info",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_position_stats",
+          label = "Mostrar tabla Position Stats",
+          value = FALSE
+        ),
+
+        checkboxInput(
+          inputId = "show_dispersion_stats",
+          label = "Mostrar tabla Dispersion Stats",
+          value = FALSE
+        )
+      )
+    ),
+
+    map_overlays_ui = tagList(
+      conditionalPanel(
+        condition = "input.show_zocalo_info == true",
+        div(
+          class = "map-bottom-zocalo",
+          uiOutput("zocalo_info")
+        )
+      ),
+
+      div(
+        class = "map-floating-layer",
+
+        conditionalPanel(
+          condition = "input.show_stats_sheet == true",
+          uiOutput("stats_sheet_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_histogram == true",
+          uiOutput("histogram_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_boxplot == true",
+          uiOutput("boxplot_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_general_info == true",
+          uiOutput("general_info_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_pixel_info == true",
+          uiOutput("pixel_info_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_position_stats == true",
+          uiOutput("position_stats_panel")
+        ),
+
+        conditionalPanel(
+          condition = "input.show_dispersion_stats == true",
+          uiOutput("dispersion_stats_panel")
+        )
+      )
+    )
+  )
+)
+
+# ============================================================
+# SERVER APP COMPLETA
+# ============================================================
+
+server <- function(input, output, session) {
+
+  map <- baseMapServer("mapa")
+
+  png_autoplay <- reactiveVal(FALSE)
+  png_autoplay_wait_first_tick <- reactiveVal(TRUE)
+
+  active_file_inventory <- reactive({
+    selected_group <- input$lstf_folder
+
+    if (is.null(selected_group) || is.na(selected_group) || !nzchar(selected_group)) {
+      return(all_file_inventory[FALSE, , drop = FALSE])
+    }
+
+    all_file_inventory[
+      all_file_inventory$lstf_group == selected_group,
+      ,
+      drop = FALSE
+    ]
+  })
+
+  png_keys_available <- reactive({
+    keys <- get_keys_for_lstf_group(
+      inventory = all_file_inventory,
+      lstf_group = input$lstf_folder
+    )
+
+    keys <- keys[!is.na(keys) & nzchar(keys)]
+    keys
+  })
+
+  observeEvent(input$lstf_folder, {
+    keys <- png_keys_available()
+
+    choices <- if (length(keys) > 0) {
+      stats::setNames(
+        keys,
+        vapply(keys, format_goes_key_label, character(1))
+      )
+    } else {
+      c("No se encontraron frames LSTF en esta subcarpeta" = "")
+    }
+
+    selected <- if (length(keys) > 0) {
+      keys[length(keys)]
+    } else {
+      ""
+    }
+
+    updateSelectInput(
+      session = session,
+      inputId = "png_key",
+      choices = choices,
+      selected = selected
+    )
+  }, ignoreInit = TRUE)
+
+  png_current_index <- reactive({
+    keys <- png_keys_available()
+
+    if (length(keys) == 0) {
+      return(NA_integer_)
+    }
+
+    current_key <- input$png_key
+    idx <- match(current_key, keys)
+
+    if (is.na(idx)) {
+      return(1L)
+    }
+
+    idx
+  })
+
+  current_product <- reactive({
+    key <- input$png_key
+
+    if (is.null(key) || is.na(key) || !nzchar(key)) {
+      return("Producto")
+    }
+
+    inv <- active_file_inventory()
+    x <- inv[inv$key == key, , drop = FALSE]
+    products <- unique(x$product[!is.na(x$product) & nzchar(x$product)])
+
+    if (length(products) == 0) {
+      return("Producto")
+    }
+
+    products[1]
+  })
+
+  set_png_index <- function(index) {
+    keys <- png_keys_available()
+
+    if (length(keys) == 0) {
+      return(invisible(NULL))
+    }
+
+    index <- max(1L, min(length(keys), as.integer(index)))
+
+    updateSelectInput(
+      session = session,
+      inputId = "png_key",
+      selected = keys[index]
+    )
+
+    invisible(NULL)
+  }
+
+  move_png_index <- function(step, loop = isTRUE(input$png_loop), stop_at_edge = FALSE) {
+    keys <- png_keys_available()
+
+    if (length(keys) == 0) {
+      return(invisible(FALSE))
+    }
+
+    idx <- png_current_index()
+
+    if (is.na(idx)) {
+      idx <- 1L
+    }
+
+    next_idx <- idx + step
+    reached_edge <- FALSE
+
+    if (next_idx < 1L) {
+      if (isTRUE(loop)) {
+        next_idx <- length(keys)
+      } else {
+        next_idx <- 1L
+        reached_edge <- TRUE
+      }
+    }
+
+    if (next_idx > length(keys)) {
+      if (isTRUE(loop)) {
+        next_idx <- 1L
+      } else {
+        next_idx <- length(keys)
+        reached_edge <- TRUE
+      }
+    }
+
+    set_png_index(next_idx)
+
+    if (isTRUE(stop_at_edge) && isTRUE(reached_edge)) {
+      png_autoplay(FALSE)
+    }
+
+    invisible(!reached_edge)
+  }
+
+  observeEvent(input$png_first, {
+    png_autoplay(FALSE)
+    set_png_index(1L)
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$png_previous, {
+    png_autoplay(FALSE)
+    move_png_index(-1L, loop = isTRUE(input$png_loop))
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$png_next, {
+    png_autoplay(FALSE)
+    move_png_index(1L, loop = isTRUE(input$png_loop))
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$png_last, {
+    png_autoplay(FALSE)
+    keys <- png_keys_available()
+    set_png_index(length(keys))
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$png_play, {
+    png_autoplay_wait_first_tick(TRUE)
+    png_autoplay(TRUE)
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$png_pause, {
+    png_autoplay(FALSE)
+  }, ignoreInit = TRUE)
+
+  observe({
+    if (!isTRUE(png_autoplay())) {
+      return()
+    }
+
+    delay_seconds <- input$png_play_delay
+
+    if (is.null(delay_seconds) || is.na(delay_seconds)) {
+      delay_seconds <- 1
+    }
+
+    delay_seconds <- max(0.1, delay_seconds)
+    delay_ms <- as.integer(delay_seconds * 1000)
+
+    invalidateLater(delay_ms, session)
+
+    isolate({
+      if (isTRUE(png_autoplay_wait_first_tick())) {
+        png_autoplay_wait_first_tick(FALSE)
+        return()
+      }
+
+      move_png_index(
+        step = 1L,
+        loop = isTRUE(input$png_loop),
+        stop_at_edge = TRUE
+      )
+    })
+  })
+
+  png_wgs84_path <- reactive({
+    get_png_path(
+      inventory = active_file_inventory(),
+      key = input$png_key,
+      crs = "wgs84"
+    )
+  })
+
+  png_mercator_path <- reactive({
+    get_png_path(
+      inventory = active_file_inventory(),
+      key = input$png_key,
+      crs = "mercator"
+    )
+  })
+
+  png_layers <- reactive({
+    list(
+      list(
+        id = "lstf",
+        label = current_product(),
+        group = "png_lstf",
+        layer_id = "png_lstf_current",
+        pane = "raster",
+        visible = TRUE,
+        resource_prefix = PNG_RESOURCE_PREFIX,
+
+        wgs84_path = png_wgs84_path(),
+        mercator_path = png_mercator_path(),
+
+        wgs84_bounds = list(
+          c(-90, -180),
+          c(90, 180)
+        ),
+
+        mercator_bounds = list(
+          c(-85.05112878, -180),
+          c(85.05112878, 180)
+        )
+      )
+    )
+  })
+
+  pngOverlayServer(
+    id = "png_layer",
+    map = map,
+    layers = png_layers,
+    default_resource_prefix = PNG_RESOURCE_PREFIX
+  )
+
+  output$zocalo_info <- renderUI({
+    keys <- png_keys_available()
+    n_frames <- length(keys)
+    idx <- png_current_index()
+
+    if (length(keys) == 0 || is.na(idx)) {
+      return("Sin frames disponibles")
+    }
+
+    digits <- nchar(as.character(n_frames))
+
+    frame_txt <- paste0(
+      sprintf(paste0("%0", digits, "d"), idx),
+      "/",
+      sprintf(paste0("%0", digits, "d"), n_frames)
+    )
+
+    tagList(
+      strong("Producto: "), current_product(),
+      " | ",
+      strong("Carpeta: "), format_lstf_group_label(input$lstf_folder),
+      " | ",
+      strong("Imagen: "), format_goes_key_label(input$png_key),
+      " | ",
+      strong("Frame: "), frame_txt
+    )
+  })
+
+  floating_panel_ui <- function(panel_id, title, content, left, top, width, height, close_input = NULL) {
+    close_button <- if (!is.null(close_input) && nzchar(close_input)) {
+      tags$button(
+        class = "map-floating-panel-close",
+        `data-close-input` = close_input,
+        title = "Cerrar",
+        HTML("&times;")
+      )
+    } else {
+      NULL
+    }
+
+    div(
+      id = panel_id,
+      class = "map-floating-panel draggable-resizable-panel",
+      style = paste0(
+        "left:", left, ";",
+        "top:", top, ";",
+        "width:", width, ";",
+        "height:", height, ";"
+      ),
+      `data-default-left` = left,
+      `data-default-top` = top,
+      `data-default-width` = width,
+      `data-default-height` = height,
+      div(
+        class = "map-floating-panel-title",
+        span(class = "map-floating-panel-title-text", title),
+        close_button
+      ),
+      div(class = "map-floating-panel-content", content)
+    )
+  }
+
+  plot_content_ui <- function(title, html_type, png_type) {
+    html_path <- get_asset_path(
+      inventory = active_file_inventory(),
+      key = input$png_key,
+      asset_type = html_type,
+      product = current_product()
+    )
+
+    png_path <- get_asset_path(
+      inventory = active_file_inventory(),
+      key = input$png_key,
+      asset_type = png_type,
+      product = current_product()
+    )
+
+    if (!is.null(html_path) && file.exists(html_path)) {
+      return(
+        tags$iframe(
+          src = path_to_resource_url(html_path),
+          class = "plot-frame"
+        )
+      )
+    }
+
+    if (!is.null(png_path) && file.exists(png_path)) {
+      return(
+        tags$img(
+          src = path_to_resource_url(png_path),
+          class = "plot-image"
+        )
+      )
+    }
+
+    div(
+      style = "font-size:12px; color:#777;",
+      paste0("No se encontró ", title, " para este frame.")
+    )
+  }
+
+  plot_panel_ui <- function(panel_id, title, html_type, png_type, left, top, width, height, close_input) {
+    floating_panel_ui(
+      panel_id = panel_id,
+      title = title,
+      content = plot_content_ui(
+        title = title,
+        html_type = html_type,
+        png_type = png_type
+      ),
+      left = left,
+      top = top,
+      width = width,
+      height = height,
+      close_input = close_input
+    )
+  }
+
+  output$histogram_panel <- renderUI({
+    plot_panel_ui(
+      panel_id = "floating_histogram_panel",
+      title = "Histograma",
+      html_type = "histogram_html",
+      png_type = "histogram_png",
+      left = "16px",
+      top = "72px",
+      width = "520px",
+      height = "380px",
+      close_input = "show_histogram"
+    )
+  })
+
+  output$boxplot_panel <- renderUI({
+    plot_panel_ui(
+      panel_id = "floating_boxplot_panel",
+      title = "Boxplot",
+      html_type = "boxplot_html",
+      png_type = "boxplot_png",
+      left = "560px",
+      top = "72px",
+      width = "520px",
+      height = "380px",
+      close_input = "show_boxplot"
+    )
+  })
+
+  table_content_ui <- function(asset_type) {
+    csv_path <- get_asset_path(
+      inventory = active_file_inventory(),
+      key = input$png_key,
+      asset_type = asset_type,
+      product = current_product()
+    )
+
+    csv_table_ui(csv_path)
+  }
+
+  table_panel_ui <- function(panel_id, title, asset_type, left, top, width, height, close_input) {
+    floating_panel_ui(
+      panel_id = panel_id,
+      title = title,
+      content = table_content_ui(asset_type),
+      left = left,
+      top = top,
+      width = width,
+      height = height,
+      close_input = close_input
+    )
+  }
+
+  output$general_info_panel <- renderUI({
+    table_panel_ui(
+      panel_id = "floating_general_info_panel",
+      title = "General Info",
+      asset_type = "general_info_csv",
+      left = "16px",
+      top = "470px",
+      width = "520px",
+      height = "260px",
+      close_input = "show_general_info"
+    )
+  })
+
+  output$pixel_info_panel <- renderUI({
+    table_panel_ui(
+      panel_id = "floating_pixel_info_panel",
+      title = "Pixel Info",
+      asset_type = "pixel_info_csv",
+      left = "560px",
+      top = "470px",
+      width = "420px",
+      height = "240px",
+      close_input = "show_pixel_info"
+    )
+  })
+
+  output$position_stats_panel <- renderUI({
+    table_panel_ui(
+      panel_id = "floating_position_stats_panel",
+      title = "Position Stats",
+      asset_type = "position_stats_csv",
+      left = "16px",
+      top = "760px",
+      width = "520px",
+      height = "260px",
+      close_input = "show_position_stats"
+    )
+  })
+
+  output$dispersion_stats_panel <- renderUI({
+    table_panel_ui(
+      panel_id = "floating_dispersion_stats_panel",
+      title = "Dispersion Stats",
+      asset_type = "dispersion_stats_csv",
+      left = "560px",
+      top = "760px",
+      width = "520px",
+      height = "260px",
+      close_input = "show_dispersion_stats"
+    )
+  })
+
+  output$stats_sheet_panel <- renderUI({
+    keys <- png_keys_available()
+    n_frames <- length(keys)
+    idx <- png_current_index()
+    digits <- max(1, nchar(as.character(n_frames)))
+
+    frame_txt <- if (length(keys) == 0 || is.na(idx)) {
+      "Sin frames disponibles"
+    } else {
+      paste0(
+        sprintf(paste0("%0", digits, "d"), idx),
+        "/",
+        sprintf(paste0("%0", digits, "d"), n_frames)
+      )
+    }
+
+    sheet_content <- tagList(
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Resumen"),
+        div(strong("Producto: "), current_product()),
+        div(strong("Carpeta: "), format_lstf_group_label(input$lstf_folder)),
+        div(strong("Imagen: "), format_goes_key_label(input$png_key)),
+        div(strong("Frame: "), frame_txt)
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Histograma"),
+        plot_content_ui(
+          title = "Histograma",
+          html_type = "histogram_html",
+          png_type = "histogram_png"
+        )
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Boxplot"),
+        plot_content_ui(
+          title = "Boxplot",
+          html_type = "boxplot_html",
+          png_type = "boxplot_png"
+        )
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "General Info"),
+        table_content_ui("general_info_csv")
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Pixel Info"),
+        table_content_ui("pixel_info_csv")
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Position Stats"),
+        table_content_ui("position_stats_csv")
+      ),
+
+      div(
+        class = "sheet-section",
+        div(class = "sheet-section-title", "Dispersion Stats"),
+        table_content_ui("dispersion_stats_csv")
+      )
+    )
+
+    floating_panel_ui(
+      panel_id = "floating_stats_sheet_panel",
+      title = "Sábana completa de estadísticas e información",
+      content = sheet_content,
+      left = "120px",
+      top = "90px",
+      width = "760px",
+      height = "620px",
+      close_input = "show_stats_sheet"
+    )
+  })
+}
+
+shinyApp(ui, server)

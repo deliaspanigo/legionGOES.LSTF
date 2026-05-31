@@ -1001,7 +1001,10 @@ add_base_layer_to_map <- function(m, projection, base_id) {
       m <- m %>%
         addProviderTiles(
           provider = provider,
-          group = "base_tiles"
+          group = "base_tiles",
+          options = providerTileOptions(
+            noWrap = TRUE
+          )
         )
     }
 
@@ -3544,7 +3547,7 @@ mod_goes_lstf_06_python_ui <- function(
           max-height: 58px !important;
           padding: 7px 12px;
           display: grid;
-          grid-template-columns: minmax(370px, 2.65fr) minmax(145px, 0.72fr) minmax(68px, 0.30fr) minmax(68px, 0.30fr) minmax(86px, 0.34fr) 148px;
+          grid-template-columns: minmax(350px, 2.55fr) minmax(138px, 0.70fr) minmax(64px, 0.28fr) minmax(64px, 0.28fr) minmax(78px, 0.32fr) 190px;
           gap: 8px;
           align-items: center;
         }
@@ -3595,8 +3598,8 @@ mod_goes_lstf_06_python_ui <- function(
 
         #", ns("goes_lstf_app"), " .lstf-scene-header-nav {
           display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 6px;
+          grid-template-columns: 1fr 34px 34px 1fr;
+          gap: 5px;
           align-items: center;
           justify-content: end;
           min-width: 0;
@@ -3885,6 +3888,7 @@ mod_goes_lstf_06_python_ui <- function(
         #", ns("goes_lstf_app"), " .lstf-global-map-more-wrap {
           position: relative;
           min-width: 0;
+          z-index: 2147483200;
         }
 
         #", ns("goes_lstf_app"), " .lstf-map-more-btn,
@@ -3934,7 +3938,7 @@ mod_goes_lstf_06_python_ui <- function(
           width: min(340px, calc(100vw - 24px));
           max-height: calc(100vh - 66px);
           overflow-y: auto;
-          z-index: 2147483000 !important;
+          z-index: 2147483200 !important;
         }
 
         #", ns("goes_lstf_app"), " .lstf-map-more-popover.open,
@@ -4437,6 +4441,35 @@ mod_goes_lstf_06_python_ui <- function(
           padding: 12px;
           font-weight: 800;
           font-size: 12px;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-temporal-chart-host {
+          width: 100%;
+          height: 100%;
+          min-height: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          background: #ffffff;
+          border-radius: 10px;
+          overflow: hidden;
+          border: 1px solid rgba(15, 23, 42, 0.14);
+          box-shadow: inset 0 0 0 1px rgba(255,255,255,0.65);
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-temporal-chart-body {
+          flex: 1 1 auto;
+          min-height: 0;
+          width: 100%;
+          height: 100%;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-temporal-chart-empty {
+          color: #334155;
+          background: #ffffff;
+          padding: 14px;
+          font-size: 12px;
+          line-height: 1.35;
         }
 
         #", ns("goes_lstf_app"), " .lstf-screenshot-capturing .lstf-plotly-frame {
@@ -5023,6 +5056,7 @@ mod_goes_lstf_06_python_ui <- function(
         }
 
         #", ns("goes_lstf_app"), " .lstf-top-bar {
+          position: relative;
           height: 44px;
           min-height: 44px;
           max-height: 44px;
@@ -5035,9 +5069,9 @@ mod_goes_lstf_06_python_ui <- function(
           background: linear-gradient(90deg, rgba(2, 37, 46, 0.99), rgba(6, 64, 78, 0.99));
           border-bottom: 1px solid rgba(0, 188, 212, 0.55);
           box-shadow: 0 4px 14px rgba(0,0,0,0.32);
-          z-index: 10000;
-          overflow-x: auto;
-          overflow-y: hidden;
+          z-index: 2147483100;
+          overflow-x: visible;
+          overflow-y: visible;
           scrollbar-width: thin;
         }
 
@@ -5851,6 +5885,46 @@ mod_goes_lstf_06_python_ui <- function(
           line-height: 1.25 !important;
         }
 
+        .lstf-time-file-focus-active .lstf-free-workspace-host,
+        .lstf-time-file-focus-active .lstf-side-panel:not(.lstf-time-file-panel),
+        .lstf-time-file-focus-active .lstf-map-host:not(.lstf-time-file-panel) {
+          filter: blur(4px) brightness(0.58) saturate(0.72);
+          transition: filter 160ms ease;
+          pointer-events: none;
+        }
+
+        .lstf-time-file-focus-active .lstf-time-file-panel {
+          filter: none !important;
+        }
+
+        .lstf-time-file-close-refresh-btn {
+          width: 100%;
+          min-height: 38px;
+          border-radius: 12px;
+          border: 1px solid rgba(0, 225, 255, 0.62);
+          background: linear-gradient(135deg, rgba(0, 188, 212, 0.30), rgba(46, 125, 50, 0.36));
+          color: #efffff;
+          font-size: 12px;
+          font-weight: 950;
+          letter-spacing: 0.01em;
+          box-shadow: 0 10px 24px rgba(0,0,0,0.34);
+        }
+
+        .lstf-time-file-close-refresh-btn:hover {
+          background: linear-gradient(135deg, rgba(0, 188, 212, 0.46), rgba(46, 125, 50, 0.52));
+          border-color: rgba(255,255,255,0.78);
+        }
+
+        .lstf-time-file-close-refresh-btn.lstf-action-disabled,
+        .lstf-time-file-close-refresh-btn:disabled {
+          background: #475569 !important;
+          border-color: #64748b !important;
+          color: rgba(255,255,255,0.68) !important;
+          opacity: 0.70 !important;
+          cursor: not-allowed !important;
+          box-shadow: none !important;
+        }
+
         #", ns("goes_lstf_app"), " .lstf-file-list-actions {
           display: grid;
           grid-template-columns: minmax(118px, 0.55fr) minmax(145px, 0.65fr);
@@ -5980,46 +6054,130 @@ mod_goes_lstf_06_python_ui <- function(
         }
 
         #", ns("goes_lstf_app"), " .lstf-lock-switch {
-          width: 100%;
-          height: 34px;
+          width: 172px !important;
+          max-width: 172px !important;
+          height: 38px;
+          min-height: 38px;
           border-radius: 999px !important;
-          border: 1px solid rgba(255,255,255,0.28) !important;
-          background: rgba(0,0,0,0.30) !important;
-          color: #efffff !important;
-          padding: 0 8px !important;
+          border: 1px solid rgba(255,255,255,0.34) !important;
+          color: #ffffff !important;
+          padding: 0 !important;
           font-size: 11px !important;
-          font-weight: 900 !important;
-          display: flex !important;
-          align-items: center !important;
-          justify-content: space-between !important;
-          gap: 6px !important;
+          font-weight: 950 !important;
+          display: block !important;
+          position: relative !important;
+          overflow: hidden !important;
+          box-shadow: inset 0 1px 8px rgba(0,0,0,0.36), 0 8px 18px rgba(0,0,0,0.26);
+          transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
         }
 
         #", ns("goes_lstf_app"), " .lstf-lock-switch.unlocked {
-          background: rgba(0, 188, 212, 0.24) !important;
-          border-color: rgba(0, 225, 255, 0.65) !important;
+          background: linear-gradient(135deg, #0284c7, #06b6d4) !important;
+          border-color: rgba(125, 246, 255, 0.92) !important;
         }
 
         #", ns("goes_lstf_app"), " .lstf-lock-switch.locked {
-          background: rgba(255, 193, 7, 0.22) !important;
-          border-color: rgba(255, 220, 90, 0.75) !important;
+          background: linear-gradient(135deg, #15803d, #22c55e) !important;
+          border-color: rgba(187, 247, 208, 0.95) !important;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch .lstf-lock-label {
+          position: absolute;
+          top: 50%;
+          transform: translateY(-50%);
+          z-index: 1;
+          line-height: 1;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          transition: opacity 160ms ease;
+          pointer-events: none;
+          text-shadow: 0 1px 2px rgba(0,0,0,0.38);
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch .open-label {
+          left: 42px;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch .closed-label {
+          right: 42px;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.unlocked .open-label {
+          opacity: 1;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.unlocked .closed-label {
+          opacity: 0.34;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.locked .open-label {
+          opacity: 0.34;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.locked .closed-label {
+          opacity: 1;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch .lstf-lock-knob {
+          position: absolute;
+          top: 4px;
+          left: 5px;
+          width: 28px;
+          height: 28px;
+          border-radius: 999px;
+          z-index: 2;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background: #ffffff;
+          color: #0284c7;
+          font-size: 15px;
+          box-shadow: 0 3px 10px rgba(0,0,0,0.34);
+          transform: translateX(0);
+          transition: transform 190ms ease, color 190ms ease;
+          pointer-events: none;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.locked .lstf-lock-knob {
+          color: #15803d;
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch:hover {
+          box-shadow: inset 0 1px 8px rgba(0,0,0,0.30), 0 0 0 2px rgba(255,255,255,0.16), 0 9px 20px rgba(0,0,0,0.30);
+        }
+
+
+        #", ns("goes_lstf_app"), " .lstf-lock-switch.locked .lstf-lock-knob {
+          left: auto;
+          right: 5px;
+          transform: none;
         }
 
         #", ns("goes_lstf_app"), " .lstf-time-file-panel select:disabled,
         #", ns("goes_lstf_app"), " .lstf-time-file-panel input:disabled,
         #", ns("goes_lstf_app"), " .lstf-time-file-panel .form-control:disabled,
         #", ns("goes_lstf_app"), " .lstf-time-file-panel .selectize-input.disabled {
-          background: #2f3438 !important;
-          color: #9aa3a9 !important;
-          border-color: #50575d !important;
-          opacity: 0.46 !important;
-          filter: grayscale(1) brightness(0.72) !important;
+          background: #1f2933 !important;
+          color: #ffffff !important;
+          -webkit-text-fill-color: #ffffff !important;
+          border-color: #5f6b76 !important;
+          opacity: 0.92 !important;
+          filter: none !important;
           cursor: not-allowed !important;
+          text-shadow: 0 1px 2px rgba(0,0,0,0.65);
+        }
+
+        #", ns("goes_lstf_app"), " .lstf-time-file-panel select:disabled option,
+        #", ns("goes_lstf_app"), " .lstf-time-file-panel input:disabled::placeholder {
+          color: #ffffff !important;
+          -webkit-text-fill-color: #ffffff !important;
         }
 
         #", ns("goes_lstf_app"), " .lstf-time-file-panel label:has(+ select:disabled),
         #", ns("goes_lstf_app"), " .lstf-time-file-panel label:has(+ input:disabled) {
-          color: rgba(210,220,225,0.48) !important;
+          color: #ffffff !important;
+          opacity: 0.95 !important;
+          text-shadow: 0 1px 2px rgba(0,0,0,0.65);
         }
 
         #", ns("goes_lstf_app"), " .lstf-action-blue,
@@ -6036,6 +6194,16 @@ mod_goes_lstf_06_python_ui <- function(
           border-color: #0a58ca !important;
           color: #ffffff !important;
         }
+        #", ns("goes_lstf_app"), " .lstf-main-action.lstf-action-blue:hover,
+        #", ns("goes_lstf_app"), " .lstf-process-action.lstf-action-blue:hover,
+        #", ns("goes_lstf_app"), " .lstf-action-blue.btn:hover,
+        #", ns("goes_lstf_app"), " .lstf-action-blue:focus,
+        #", ns("goes_lstf_app"), " .lstf-action-blue:active {
+          background: #0b5ed7 !important;
+          border-color: #0a58ca !important;
+          color: #ffffff !important;
+        }
+
 
         #", ns("goes_lstf_app"), " .lstf-action-green,
         #", ns("goes_lstf_app"), " .lstf-action-green.btn,
@@ -6248,7 +6416,7 @@ mod_goes_lstf_06_python_ui <- function(
           background: #00a870 !important;
         }
 
-        #", ns("goes_lstf_app"), " .lstf-main-action:hover {
+        #", ns("goes_lstf_app"), " .lstf-main-action:hover:not(.lstf-action-blue):not(.lstf-action-green):not(.lstf-action-disabled) {
           background: #007c54 !important;
         }
 
@@ -6256,7 +6424,7 @@ mod_goes_lstf_06_python_ui <- function(
           background: #2f9e44 !important;
         }
 
-        #", ns("goes_lstf_app"), " .lstf-process-action:hover {
+        #", ns("goes_lstf_app"), " .lstf-process-action:hover:not(.lstf-action-blue):not(.lstf-action-green):not(.lstf-action-disabled) {
           background: #237032 !important;
         }
 
@@ -7190,20 +7358,19 @@ mod_goes_lstf_06_python_ui <- function(
           } catch(e) {}
 
           function enforceWgs84SingleWorld() {
-            if (projection !== 'wgs84') {
+            if (projection !== 'wgs84' && projection !== 'mercator') {
               return;
             }
 
             try {
-              var wgsBounds = L.latLngBounds(
-                L.latLng(-90, -180),
-                L.latLng(90, 180)
-              );
+              var singleWorldBounds = projection === 'mercator'
+                ? L.latLngBounds(L.latLng(-85.05112878, -180), L.latLng(85.05112878, 180))
+                : L.latLngBounds(L.latLng(-90, -180), L.latLng(90, 180));
 
               map.options.worldCopyJump = false;
               map.options.continuousWorld = false;
               map.options.maxBoundsViscosity = 1.0;
-              map.setMaxBounds(wgsBounds);
+              map.setMaxBounds(singleWorldBounds);
 
               if (map.options && map.options.crs) {
                 try { map.options.crs.wrapLng = undefined; } catch(e) {}
@@ -7594,6 +7761,77 @@ mod_goes_lstf_06_python_ui <- function(
           }, delay);
         });
 
+        Shiny.addCustomMessageHandler('", ns("clear-map-view-state"), "', function(message) {
+          try {
+            window.LSTF_MAP_VIEW_STATE = {};
+          } catch(e) {}
+        });
+
+        Shiny.addCustomMessageHandler('", ns("workspace-reset-fix"), "', function(message) {
+          message = message || {};
+          var root = document.getElementById(message.rootId || '", ns("lstf_free_workspace_root"), "');
+
+          if (!root) {
+            return;
+          }
+
+          var win = root.querySelector(\".lstf-free-window[data-instance='1']\");
+
+          if (win) {
+            win.classList.add('lstf-window-maximized');
+            win.classList.add('active');
+
+            var maxBtn = win.querySelector('.lstf-free-maximize');
+            if (maxBtn) {
+              maxBtn.textContent = '▣';
+            }
+
+            // Force clean geometry. This is intentionally repeated because Leaflet
+            // may need one or two animation frames after Shiny reinserts the widget.
+            [40, 120, 260, 520, 900, 1400].forEach(function(delay) {
+              window.setTimeout(function() {
+                try {
+                  win.classList.add('lstf-window-maximized');
+                  win.style.left = '';
+                  win.style.top = '';
+                  win.style.width = '';
+                  win.style.height = '';
+                } catch(e) {}
+
+                try {
+                  if (typeof HTMLWidgets !== 'undefined') {
+                    win.querySelectorAll('.leaflet.html-widget-output, .html-widget-output').forEach(function(node) {
+                      if (!node.id) return;
+                      var widget = HTMLWidgets.find('#' + node.id);
+                      if (widget && widget.getMap) {
+                        var map = widget.getMap();
+
+                        if (map) {
+                          try { map.invalidateSize({pan: false}); } catch(e) {}
+
+                          if (map.lstfMapProjection === 'wgs84' || map.lstfProjection === 'wgs84') {
+                            try {
+                              map.setMaxBounds(L.latLngBounds(L.latLng(-90, -180), L.latLng(90, 180)));
+                              map.setView(L.latLng(0, 0), 1, {animate: false, pan: false, reset: false});
+                            } catch(e) {}
+                          }
+                        }
+                      }
+                    });
+                  }
+                } catch(e) {}
+              }, delay);
+            });
+          }
+
+          try {
+            window.setTimeout(function() {
+              var refresh = new Event('resize');
+              window.dispatchEvent(refresh);
+            }, 160);
+          } catch(e) {}
+        });
+
         Shiny.addCustomMessageHandler('", ns("reload-lstf"), "', function(message) {
           message = message || {};
 
@@ -7760,9 +7998,45 @@ mod_goes_lstf_06_python_ui <- function(
           });
         }
 
+        function lstf_updateTimeFileFocus_", js_id, "() {
+          var app = lstf_getEl_", js_id, "('", ns("goes_lstf_app"), "');
+          var panel = lstf_getEl_", js_id, "('", ns("time_file_selection_panel"), "');
+
+          if (!app || !panel) {
+            return;
+          }
+
+          app.classList.toggle('lstf-time-file-focus-active', panel.classList.contains('open'));
+        }
+
+        function lstf_installTimeFileFocusObserver_", js_id, "() {
+          var panel = lstf_getEl_", js_id, "('", ns("time_file_selection_panel"), "');
+
+          if (!panel || panel.dataset.lstfFocusObserverAttached === '1') {
+            lstf_updateTimeFileFocus_", js_id, "();
+            return;
+          }
+
+          panel.dataset.lstfFocusObserverAttached = '1';
+
+          try {
+            var observer = new MutationObserver(function() {
+              lstf_updateTimeFileFocus_", js_id, "();
+            });
+
+            observer.observe(panel, {
+              attributes: true,
+              attributeFilter: ['class']
+            });
+          } catch(e) {}
+
+          lstf_updateTimeFileFocus_", js_id, "();
+        }
+
         function lstf_attachMovablePanels_", js_id, "() {
           lstf_makePanelDraggable_", js_id, "('", ns("time_file_selection_panel"), "');
           lstf_makePanelDraggable_", js_id, "('", ns("file_actions_panel"), "');
+          lstf_installTimeFileFocusObserver_", js_id, "();
         }
 
         window.setInterval(function() {
@@ -7777,6 +8051,25 @@ mod_goes_lstf_06_python_ui <- function(
           lstf_attachConsoleAutoScroll_", js_id, "('", ns("lstf_status"), "');
           lstf_attachConsoleAutoScroll_", js_id, "('", ns("lstf_status_inline"), "');
         }, 750);
+
+        Shiny.addCustomMessageHandler('", ns("close-time-file-panel"), "', function(message) {
+          var panel = lstf_getEl_", js_id, "('", ns("time_file_selection_panel"), "');
+
+          if (panel) {
+            panel.classList.remove('open');
+          }
+
+          lstf_updateTimeFileFocus_", js_id, "();
+
+          window.setTimeout(function() {
+            try { lstf_invalidateMapSize_", js_id, "(); } catch(e) {}
+          }, 120);
+
+          window.setTimeout(function() {
+            try { lstf_invalidateMapSize_", js_id, "(); } catch(e) {}
+          }, 320);
+        });
+
 
         Shiny.addCustomMessageHandler('", ns("update-status-live"), "', function(message) {
           var ids = ['", ns("lstf_status"), "', '", ns("lstf_status_inline"), "'];
@@ -8034,6 +8327,11 @@ mod_goes_lstf_06_python_ui <- function(
                     inputId = ns("workspace_add_plotly"),
                     label = "Add plotly",
                     class = "toolbar-btn left-panel-btn"
+                  ),
+                  actionButton(
+                    inputId = ns("workspace_add_temperature_series"),
+                    label = "Add temperature series",
+                    class = "toolbar-btn left-panel-btn"
                   )
                 ),
                 tags$hr(),
@@ -8069,7 +8367,7 @@ mod_goes_lstf_06_python_ui <- function(
                 div(
                   id = ns("lstf_free_empty_state"),
                   class = "lstf-free-empty-state",
-                  "No instances yet. Open Workspace and use Add map, Add selection info, Add info, Add logos, or Add plotly."
+                  "No instances yet. Open Workspace and use Add map, Add selection info, Add info, Add logos, Add plotly, or Add temperature series."
                 )
               ),
               uiOutput(ns("scene_footer_logos_ui")),
@@ -8130,12 +8428,18 @@ mod_goes_lstf_06_python_ui <- function(
                     height: defaultNumber(el, 'data-default-height', 340)
                   };
 
-                  try {
-                    var saved = JSON.parse(window.localStorage.getItem(storageKey(root, el)) || 'null');
-                    if (saved && isFinite(saved.left) && isFinite(saved.top) && isFinite(saved.width) && isFinite(saved.height)) {
-                      d = saved;
-                    }
-                  } catch(e) {}
+                  var instanceId = el.getAttribute('data-instance') || '';
+
+                  // Instance 001 is the default main WGS84 map and should always
+                  // start maximized, regardless of any older saved size.
+                  if (instanceId !== '1') {
+                    try {
+                      var saved = JSON.parse(window.localStorage.getItem(storageKey(root, el)) || 'null');
+                      if (saved && isFinite(saved.left) && isFinite(saved.top) && isFinite(saved.width) && isFinite(saved.height)) {
+                        d = saved;
+                      }
+                    } catch(e) {}
+                  }
 
                   el.style.left = Math.max(0, d.left) + 'px';
                   el.style.top = Math.max(0, d.top) + 'px';
@@ -8318,6 +8622,12 @@ mod_goes_lstf_06_python_ui <- function(
                   if (!root || !el || el.dataset.lstfFreeReadyV7 === '1') return;
                   el.dataset.lstfFreeReadyV7 = '1';
                   loadLayout(root, el);
+
+                  var initialMaxBtn = el.querySelector('.lstf-free-maximize');
+                  if (initialMaxBtn && el.classList.contains('lstf-window-maximized')) {
+                    initialMaxBtn.textContent = '▣';
+                  }
+
                   // Newly inserted instances must always appear above existing windows,
                   // even if another instance is currently maximized.
                   bringToFront(root, el);
@@ -8847,6 +9157,10 @@ mod_goes_lstf_06_python_ui <- function(
                         class = "lstf-download-process-log",
                         verbatimTextOutput(ns("lstf_status_inline"))
                       )
+                    ),
+                    div(
+                      class = "lstf-bottom-card-section",
+                      uiOutput(ns("time_file_close_refresh_ui"))
                     )
                   )
                 )
@@ -9411,22 +9725,46 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           tags$button(
             type = "button",
             class = "lstf-scene-header-nav-btn",
+            title = "Go to first listed file",
+            onclick = paste0(
+              "if (window.Shiny) { Shiny.setInputValue('",
+              session$ns("visual_file_first"),
+              "', Date.now(), {priority: 'event'}); }"
+            ),
+            "First"
+          ),
+          tags$button(
+            type = "button",
+            class = "lstf-scene-header-nav-btn",
+            title = "Previous file",
             onclick = paste0(
               "if (window.Shiny) { Shiny.setInputValue('",
               session$ns("visual_file_prev"),
               "', Date.now(), {priority: 'event'}); }"
             ),
-            "◀ Previous"
+            "◀"
           ),
           tags$button(
             type = "button",
             class = "lstf-scene-header-nav-btn",
+            title = "Next file",
             onclick = paste0(
               "if (window.Shiny) { Shiny.setInputValue('",
               session$ns("visual_file_next"),
               "', Date.now(), {priority: 'event'}); }"
             ),
-            "Next ▶"
+            "▶"
+          ),
+          tags$button(
+            type = "button",
+            class = "lstf-scene-header-nav-btn",
+            title = "Go to last listed file",
+            onclick = paste0(
+              "if (window.Shiny) { Shiny.setInputValue('",
+              session$ns("visual_file_last"),
+              "', Date.now(), {priority: 'event'}); }"
+            ),
+            "Last"
           )
         )
       )
@@ -9547,6 +9885,154 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
 
       paste0(x[[1]], suffix)
     }
+
+    lstf_extract_numeric_stat <- function(df, labels, value_cols = c("Value", "Valor", "value", "valor")) {
+      x <- lstf_stat_lookup(df, labels, value_cols = value_cols)
+
+      if (is.null(x) || length(x) == 0 || is.na(x[[1]]) || !nzchar(x[[1]])) {
+        return(NA_real_)
+      }
+
+      x <- as.character(x[[1]])
+      x <- gsub(",", ".", x, fixed = TRUE)
+      x <- gsub("[^0-9eE+.-]", "", x)
+      suppressWarnings(as.numeric(x))
+    }
+
+    lstf_temporal_temperature_data <- reactive({
+      candidates <- lstf_candidates()
+      info_map <- lstf_processed_info_by_path()
+
+      if (is.null(candidates) || !is.data.frame(candidates) || nrow(candidates) == 0) {
+        return(data.frame())
+      }
+
+      if (is.null(info_map) || !is.list(info_map) || length(info_map) == 0) {
+        return(data.frame())
+      }
+
+      rows <- vector("list", nrow(candidates))
+
+      for (idx in seq_len(nrow(candidates))) {
+        path_now <- if ("path" %in% names(candidates) && !is.na(candidates$path[[idx]]) && nzchar(candidates$path[[idx]])) {
+          normalizePath(candidates$path[[idx]], winslash = "/", mustWork = FALSE)
+        } else {
+          ""
+        }
+
+        info <- NULL
+
+        if (nzchar(path_now) && !is.null(info_map[[path_now]])) {
+          info <- info_map[[path_now]]
+        } else if ("file" %in% names(candidates)) {
+          file_now <- basename(candidates$file[[idx]])
+          match_idx <- which(vapply(names(info_map), function(nm) identical(basename(nm), file_now), logical(1)))
+          if (length(match_idx) > 0) {
+            info <- info_map[[match_idx[[1]]]]
+          }
+        }
+
+        if (is.null(info) || !is.list(info) || is.null(info$processed)) {
+          next
+        }
+
+        pos_stats <- info$processed$position_stats
+        mean_c <- lstf_extract_numeric_stat(pos_stats, c("^Mean$", "Media", "Promedio", "Average"))
+
+        if (is.na(mean_c)) {
+          next
+        }
+
+        tt <- if ("start_time_utc" %in% names(candidates) && !is.na(candidates$start_time_utc[[idx]])) {
+          candidates$start_time_utc[[idx]]
+        } else {
+          x <- if (!is.null(info$key) && nzchar(info$key)) info$key else if (!is.null(info$path) && nzchar(info$path)) info$path else path_now
+          lstf_parse_goes_start_time_from_file(basename(x))
+        }
+
+        file_label <- if ("file" %in% names(candidates) && !is.na(candidates$file[[idx]]) && nzchar(candidates$file[[idx]])) {
+          basename(candidates$file[[idx]])
+        } else if (nzchar(path_now)) {
+          basename(path_now)
+        } else if (!is.null(info$key)) {
+          basename(info$key)
+        } else {
+          paste0("Candidate ", idx)
+        }
+
+        rows[[idx]] <- data.frame(
+          index = idx,
+          time_utc = as.POSIXct(tt, tz = "UTC"),
+          mean_c = mean_c,
+          file = file_label,
+          stringsAsFactors = FALSE
+        )
+      }
+
+      valid_rows <- rows[!vapply(rows, is.null, logical(1))]
+
+      if (length(valid_rows) == 0) {
+        return(data.frame())
+      }
+
+      out <- do.call(rbind, valid_rows)
+
+      if (is.null(out) || !is.data.frame(out) || nrow(out) == 0) {
+        return(data.frame())
+      }
+
+      out <- out[!is.na(out$time_utc) & !is.na(out$mean_c), , drop = FALSE]
+      out <- out[order(out$time_utc, out$index), , drop = FALSE]
+      rownames(out) <- NULL
+      out
+    })
+
+    temperature_series_mode <- function(i) {
+      x <- input[[paste0("cell_", i, "_temperature_series_mode")]]
+
+      if (is.null(x) || length(x) == 0 || is.na(x[[1]]) || !nzchar(x[[1]])) {
+        return("complete")
+      }
+
+      if (!x[[1]] %in% c("complete", "to_current")) {
+        return("complete")
+      }
+
+      x[[1]]
+    }
+
+    build_temperature_series_cell <- function(i) {
+      df <- lstf_temporal_temperature_data()
+
+      if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) {
+        return(div(
+          class = "lstf-temporal-chart-host",
+          div(
+            class = "lstf-temporal-chart-empty",
+            "No temporal temperature series is available yet. Process the listed files first; the chart uses the mean temperature from each processed candidate."
+          )
+        ))
+      }
+
+      if (!requireNamespace("plotly", quietly = TRUE)) {
+        return(div(
+          class = "lstf-temporal-chart-host",
+          div(
+            class = "lstf-temporal-chart-empty",
+            "The R package 'plotly' is required for the interactive temporal series instance."
+          )
+        ))
+      }
+
+      div(
+        class = "lstf-temporal-chart-host",
+        div(
+          class = "lstf-temporal-chart-body",
+          plotly::plotlyOutput(session$ns(paste0("temperature_series_plot_", i)), height = "100%")
+        )
+      )
+    }
+
 
     output$lstf_info_stats_compact <- renderUI({
       pos <- position_stats_data()
@@ -9963,8 +10449,8 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         actionButton(
           inputId = session$ns("toggle_lstf_file_lock"),
           label = tagList(
-            tags$span(class = "lstf-lock-label closed-label", "LOCK"),
             tags$span(class = "lstf-lock-label open-label", "OPEN"),
+            tags$span(class = "lstf-lock-label closed-label", "LOCKED"),
             tags$span(class = "lstf-lock-knob", knob_icon)
           ),
           class = switch_class
@@ -10142,6 +10628,24 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       )
     })
 
+
+    output$time_file_close_refresh_ui <- renderUI({
+      if (!isTRUE(lstf_process_full_done())) {
+        return(actionButton(
+          inputId = session$ns("time_file_close_refresh"),
+          label = "Close Time/File and refresh open instances",
+          class = "lstf-time-file-close-refresh-btn lstf-action-disabled",
+          disabled = "disabled"
+        ))
+      }
+
+      actionButton(
+        inputId = session$ns("time_file_close_refresh"),
+        label = "Close Time/File and refresh open instances",
+        class = "lstf-time-file-close-refresh-btn lstf-action-blue"
+      )
+    })
+
     lstf_schedule_non_mercator_map_rebuild <- function(delay = 1.15) {
       later::later(
         function() {
@@ -10237,7 +10741,8 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
     workspace <- reactiveValues(
       ids = integer(0),
       next_id = 1L,
-      type_defaults = list()
+      type_defaults = list(),
+      reset_token = 0L
     )
 
     observe({
@@ -10281,13 +10786,16 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       offset <- (pos - 1L) %% 8L
       left <- 18 + offset * 46
       top <- 18 + offset * 38
-      width <- if (identical(kind, "selection_info")) 410 else if (identical(kind, "info")) 360 else if (identical(kind, "logos")) 460 else if (identical(kind, "plotly")) 560 else 500
-      height <- if (identical(kind, "selection_info")) 300 else if (identical(kind, "info")) 260 else if (identical(kind, "logos")) 300 else if (identical(kind, "plotly")) 380 else 340
+      width <- if (identical(kind, "selection_info")) 410 else if (identical(kind, "info")) 360 else if (identical(kind, "logos")) 460 else if (identical(kind, "plotly")) 560 else if (identical(kind, "temperature_series")) 620 else if (identical(kind, "map")) 1120 else 500
+      height <- if (identical(kind, "selection_info")) 300 else if (identical(kind, "info")) 260 else if (identical(kind, "logos")) 300 else if (identical(kind, "plotly")) 380 else if (identical(kind, "temperature_series")) 390 else if (identical(kind, "map")) 660 else 340
       z_index <- 800 + id
 
       div(
         id = session$ns(paste0("free_window_", id)),
-        class = "lstf-free-window",
+        class = paste(
+          "lstf-free-window",
+          if (identical(id, 1L)) "lstf-window-maximized active" else ""
+        ),
         `data-instance` = as.character(id),
         `data-default-left` = as.character(left),
         `data-default-top` = as.character(top),
@@ -10314,7 +10822,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
               class = "lstf-free-window-btn lstf-free-maximize",
               type = "button",
               title = "Maximize / restore",
-              "□"
+              if (identical(id, 1L)) "▣" else "□"
             ),
             tags$button(
               class = "lstf-free-window-btn lstf-free-close",
@@ -10369,7 +10877,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       invisible(NULL)
     }
 
-    workspace_add_instance <- function(kind = c("map", "selection_info", "info", "logos", "plotly")) {
+    workspace_add_instance <- function(kind = c("map", "selection_info", "info", "logos", "plotly", "temperature_series")) {
       kind <- match.arg(kind)
       id <- isolate(suppressWarnings(as.integer(workspace$next_id)))
       if (is.na(id) || id < 1L) {
@@ -10409,7 +10917,12 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
 
     session$onFlushed(function() {
       if (isTRUE(length(isolate(workspace$ids)) == 0)) {
-        workspace_add_instance("selection_info")
+        session$sendCustomMessage(
+          type = session$ns("clear-map-view-state"),
+          message = list()
+        )
+
+        # Default visual state: one large WGS84 map only.
         workspace_add_instance("map")
       }
     }, once = TRUE)
@@ -10434,13 +10947,43 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       workspace_add_instance("plotly")
     }, ignoreInit = TRUE)
 
+    observeEvent(input$workspace_add_temperature_series, {
+      workspace_add_instance("temperature_series")
+    }, ignoreInit = TRUE)
+
     observeEvent(input$workspace_clear, {
       workspace_remove_all_instance_ui()
       workspace$ids <- integer(0)
       workspace$next_id <- 1L
       workspace$type_defaults <- list()
-      workspace_add_instance("selection_info")
+
+      # Force map outputs to rebuild after removeUI/insertUI.
+      workspace$reset_token <- isolate(workspace$reset_token) + 1L
+
+      session$sendCustomMessage(
+        type = session$ns("clear-map-view-state"),
+        message = list()
+      )
+
+      # Reset returns to the same default visual state: one large WGS84 map only.
       workspace_add_instance("map")
+
+      lstf_schedule_non_mercator_map_rebuild(delay = 0.05)
+
+      later::later(
+        function() {
+          session$sendCustomMessage(
+            type = session$ns("workspace-reset-fix"),
+            message = list(rootId = session$ns("lstf_free_workspace_root"))
+          )
+
+          session$sendCustomMessage(
+            type = session$ns("invalidate-all-maps"),
+            message = list(delay = 80)
+          )
+        },
+        delay = 0.15
+      )
     }, ignoreInit = TRUE)
 
     observeEvent(input$workspace_close_instance, {
@@ -10491,9 +11034,6 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           return(default_kind)
         }
         if (i == 1L) {
-          return("selection_info")
-        }
-        if (i == 2L) {
           return("map")
         }
         return("empty")
@@ -10636,26 +11176,23 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             }
 
             function readSavedView() {
+              // Session-only map memory.
+              // Do not restore from localStorage: a new app start/reset must begin
+              // at the projection default center.
               try {
+                window.LSTF_MAP_VIEW_STATE = window.LSTF_MAP_VIEW_STATE || {};
                 if (window.LSTF_MAP_VIEW_STATE[key]) {
                   return window.LSTF_MAP_VIEW_STATE[key];
                 }
               } catch(e) {}
 
-              try {
-                return JSON.parse(window.localStorage.getItem(key) || 'null');
-              } catch(e) {
-                return null;
-              }
+              return null;
             }
 
             function writeSavedView(obj) {
               try {
+                window.LSTF_MAP_VIEW_STATE = window.LSTF_MAP_VIEW_STATE || {};
                 window.LSTF_MAP_VIEW_STATE[key] = obj;
-              } catch(e) {}
-
-              try {
-                window.localStorage.setItem(key, JSON.stringify(obj));
               } catch(e) {}
             }
 
@@ -10807,9 +11344,14 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       base_selected <- view_base_map(i, projection)
       processed <- isolate(last_processed())
 
+      default_center <- c(0, 0)
+      default_zoom <- 2
+
       if (identical(projection, "goes")) {
         goes_nrow <- if (!is.null(processed) && !is.null(processed$original_nrow)) processed$original_nrow else 5424
         goes_ncol <- if (!is.null(processed) && !is.null(processed$original_ncol)) processed$original_ncol else 5424
+        default_center <- c(goes_nrow / 2, goes_ncol / 2)
+        default_zoom <- -2
 
         m <- leaflet(
           options = leafletOptions(
@@ -10824,12 +11366,17 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           addMapPane("refPane", zIndex = 650) %>%
           setView(lng = goes_ncol / 2, lat = goes_nrow / 2, zoom = -2)
       } else if (identical(projection, "wgs84")) {
+        default_center <- c(0, 0)
+        # WGS84 starts farther away by default.
+        default_zoom <- 1
+
         m <- leaflet(
           options = leafletOptions(
             crs = leafletCRS(crsClass = "L.CRS.EPSG4326"),
             zoomControl = TRUE,
-            minZoom = 1,
-            maxZoom = 10,
+            # Wider zoom range: allow the user to zoom farther out and farther in.
+            minZoom = 0,
+            maxZoom = 14,
             zoomSnap = 0.10,
             zoomDelta = 0.10,
             worldCopyJump = FALSE,
@@ -10844,7 +11391,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         ) %>%
           addMapPane("pngPane", zIndex = 450) %>%
           addMapPane("refPane", zIndex = 650) %>%
-          setView(lng = 0, lat = 0, zoom = 2)
+          setView(lng = 0, lat = 0, zoom = 1)
 
         m <- add_base_layer_to_map(
           m = m,
@@ -10852,6 +11399,9 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           base_id = base_selected
         )
       } else {
+        default_center <- c(0, 0)
+        default_zoom <- 2
+
         m <- leaflet(
           options = leafletOptions(
             zoomControl = TRUE,
@@ -10860,6 +11410,12 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             zoomSnap = 0.10,
             zoomDelta = 0.10,
             worldCopyJump = FALSE,
+            continuousWorld = FALSE,
+            maxBounds = list(
+              list(-85.05112878, -180),
+              list(85.05112878, 180)
+            ),
+            maxBoundsViscosity = 1.0,
             attributionControl = FALSE
           )
         ) %>%
@@ -10895,12 +11451,11 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
               lstf_registerLeafletMap_", js_id, "(map, el, data);
             }
 
-            if (data.projection === 'wgs84') {
+            if (data.projection === 'wgs84' || data.projection === 'mercator') {
               try {
-                var wgsBounds = L.latLngBounds(
-                  L.latLng(-90, -180),
-                  L.latLng(90, 180)
-                );
+                var singleWorldBounds = data.projection === 'mercator'
+                  ? L.latLngBounds(L.latLng(-85.05112878, -180), L.latLng(85.05112878, 180))
+                  : L.latLngBounds(L.latLng(-90, -180), L.latLng(90, 180));
 
                 map.options.worldCopyJump = false;
                 map.options.continuousWorld = false;
@@ -10911,16 +11466,48 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
                   try { map.options.crs.wrapLat = undefined; } catch(e) {}
                 }
 
-                map.setMaxBounds(wgsBounds);
+                map.setMaxBounds(singleWorldBounds);
 
                 map.eachLayer(function(layer) {
                   try {
                     if (layer && layer.options) {
                       layer.options.noWrap = true;
                       layer.options.continuousWorld = false;
+                      layer.options.worldCopyJump = false;
                     }
                   } catch(e) {}
                 });
+              } catch(e) {}
+            }
+
+            function applyDefaultInitialViewIfNeeded() {
+              try {
+                if (!data || !data.defaultCenter || data.defaultCenter.length !== 2) {
+                  return;
+                }
+
+                var root = data.rootId || 'root';
+                var viewIndex = data.viewIndex || 'x';
+                var projection = data.projection || 'unknown';
+                var key = 'lstf-map-view-v11:' + root + ':view_' + viewIndex + ':' + projection;
+
+                window.LSTF_MAP_VIEW_STATE = window.LSTF_MAP_VIEW_STATE || {};
+
+                // If there is already an in-session saved view, keep it.
+                // Otherwise force the projection default center:
+                // WGS84/Mercator: 0,0. GOES: center of the native PNG.
+                if (!window.LSTF_MAP_VIEW_STATE[key]) {
+                  map.lstfProgrammaticViewChange = true;
+                  map.setView(
+                    L.latLng(Number(data.defaultCenter[0]), Number(data.defaultCenter[1])),
+                    Number(data.defaultZoom),
+                    {animate: false, pan: false, reset: false}
+                  );
+
+                  window.setTimeout(function() {
+                    try { map.lstfProgrammaticViewChange = false; } catch(e) {}
+                  }, 350);
+                }
               } catch(e) {}
             }
 
@@ -10940,6 +11527,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             if (map.whenReady) {
               map.whenReady(function() {
                 window.setTimeout(function() {
+                  applyDefaultInitialViewIfNeeded();
                   try { map.invalidateSize({pan: false}); } catch(e) {}
 
                   window.requestAnimationFrame(function() {
@@ -10950,7 +11538,10 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
                 }, 900);
               });
             } else {
-              window.setTimeout(notifyReady, 1200);
+              window.setTimeout(function() {
+                applyDefaultInitialViewIfNeeded();
+                notifyReady();
+              }, 1200);
             }
           }
           "
@@ -10962,7 +11553,9 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           rootId = session$ns("lstf_free_workspace_root"),
           inputId = session$ns("lstf_leaflet_map_registered"),
           nrow = if (!is.null(processed)) processed$original_nrow else NULL,
-          ncol = if (!is.null(processed)) processed$original_ncol else NULL
+          ncol = if (!is.null(processed)) processed$original_ncol else NULL,
+          defaultCenter = as.list(default_center),
+          defaultZoom = default_zoom
         )
       )
 
@@ -11542,6 +12135,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
               "Information" = "info",
               "Logos" = "logos",
               "Plotly" = "plotly",
+              "Temperature series" = "temperature_series",
               "Empty" = "empty"
             ),
             selected = typ,
@@ -11585,6 +12179,18 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
                 unname(choices_now[[1]])
               }
             },
+            width = "100%",
+            selectize = FALSE
+          )
+
+          temperature_series_mode_input <- selectInput(
+            inputId = session$ns(paste0("cell_", ii, "_temperature_series_mode")),
+            label = "Series",
+            choices = c(
+              "Complete series + current point" = "complete",
+              "From start to current frame" = "to_current"
+            ),
+            selected = temperature_series_mode(ii),
             width = "100%",
             selectize = FALSE
           )
@@ -11705,6 +12311,22 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             ))
           }
 
+          if (identical(typ, "temperature_series")) {
+            return(div(
+              class = "lstf-info-card lstf-cell-card",
+              div(
+                class = "lstf-cell-card-header lstf-cell-card-header-info",
+                div(class = "lstf-cell-slot-label", paste0("#", sprintf("%03d", ii))),
+                cell_type_input,
+                temperature_series_mode_input
+              ),
+              div(
+                class = "lstf-cell-card-body",
+                uiOutput(session$ns(paste0("layout_temperature_series_cell_", ii)))
+              )
+            ))
+          }
+
           if (identical(typ, "empty")) {
             return(div(
               class = "lstf-empty-card lstf-cell-card",
@@ -11742,6 +12364,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
             info = "Information",
             logos = "Logos",
             plotly = "Plotly",
+            temperature_series = "Temperature series",
             empty = "Empty",
             "Unknown"
           )
@@ -11764,6 +12387,223 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           build_plotly_cell(ii)
         })
 
+        output[[paste0("layout_temperature_series_cell_", ii)]] <- renderUI({
+          build_temperature_series_cell(ii)
+        })
+
+        if (requireNamespace("plotly", quietly = TRUE)) {
+          output[[paste0("temperature_series_plot_", ii)]] <- plotly::renderPlotly({
+            req(identical(cell_type(ii), "temperature_series"))
+
+            mode <- temperature_series_mode(ii)
+            df <- lstf_temporal_temperature_data()
+
+            if (is.null(df) || !is.data.frame(df) || nrow(df) == 0 || !requireNamespace("plotly", quietly = TRUE)) {
+              return(NULL)
+            }
+
+            idx_now <- suppressWarnings(as.integer(input$lstf_visual_file_index))
+
+            if (length(idx_now) == 0 || is.na(idx_now[[1]])) {
+              idx_now <- df$index[[nrow(df)]]
+            }
+
+            current_row <- df[df$index == idx_now, , drop = FALSE]
+
+            if (nrow(current_row) == 0) {
+              current_row <- df[which.min(abs(df$index - idx_now)), , drop = FALSE]
+            }
+
+            current_time <- current_row$time_utc[[1]]
+
+            # Fixed axes for both chart modes.
+            # This prevents visual jumps when moving from frame to frame:
+            # the chart area, x-axis limits and y-axis limits are always defined
+            # by the full temporal series, not by the currently highlighted subset.
+            x_min <- min(df$time_utc, na.rm = TRUE)
+            x_max <- max(df$time_utc, na.rm = TRUE)
+            y_min <- min(df$mean_c, na.rm = TRUE)
+            y_max <- max(df$mean_c, na.rm = TRUE)
+
+            if (is.finite(y_min) && is.finite(y_max)) {
+              y_pad <- (y_max - y_min) * 0.08
+
+              if (!is.finite(y_pad) || y_pad <= 0) {
+                y_pad <- max(abs(y_min), 1) * 0.05
+              }
+
+              y_axis_range <- c(y_min - y_pad, y_max + y_pad)
+            } else {
+              y_axis_range <- NULL
+            }
+
+            if (!is.na(x_min) && !is.na(x_max)) {
+              if (identical(as.numeric(x_min), as.numeric(x_max))) {
+                x_axis_range <- c(x_min - 60, x_max + 60)
+              } else {
+                x_pad <- as.numeric(difftime(x_max, x_min, units = "secs")) * 0.02
+                x_axis_range <- c(x_min - x_pad, x_max + x_pad)
+              }
+            } else {
+              x_axis_range <- NULL
+            }
+
+            hover_txt_all <- paste0(
+              "Frame: ", sprintf("%03d", df$index),
+              "<br>UTC: ", format(df$time_utc, "%Y-%m-%d %H:%M:%S", tz = "UTC"),
+              "<br>Mean temperature: ", round(df$mean_c, 3), " °C",
+              "<br>File: ", df$file
+            )
+
+            title_txt <- if (identical(mode, "to_current")) {
+              "Mean temperature · progression to current frame"
+            } else {
+              "Mean temperature · complete temporal series"
+            }
+
+            if (identical(mode, "to_current") && nrow(current_row) > 0) {
+              # Keep the full time axis and complete curve geometry.
+              # Future frames are shown as a faint reference; the already reached
+              # segment is drawn strongly on top.
+              elapsed_df <- df[df$time_utc <= current_time, , drop = FALSE]
+
+              hover_txt_elapsed <- paste0(
+                "Frame: ", sprintf("%03d", elapsed_df$index),
+                "<br>UTC: ", format(elapsed_df$time_utc, "%Y-%m-%d %H:%M:%S", tz = "UTC"),
+                "<br>Mean temperature: ", round(elapsed_df$mean_c, 3), " °C",
+                "<br>File: ", elapsed_df$file
+              )
+
+              p <- plotly::plot_ly() %>%
+                plotly::add_trace(
+                  data = df,
+                  x = ~time_utc,
+                  y = ~mean_c,
+                  type = "scatter",
+                  mode = "lines+markers",
+                  text = hover_txt_all,
+                  hoverinfo = "text",
+                  name = "Complete series reference",
+                  opacity = 0.26,
+                  line = list(color = "#94a3b8", width = 2, dash = "dot"),
+                  marker = list(size = 5, color = "#94a3b8")
+                ) %>%
+                plotly::add_trace(
+                  data = elapsed_df,
+                  x = ~time_utc,
+                  y = ~mean_c,
+                  type = "scatter",
+                  mode = "lines+markers",
+                  text = hover_txt_elapsed,
+                  hoverinfo = "text",
+                  name = "Reached frames",
+                  line = list(color = "#2563eb", width = 3),
+                  marker = list(size = 7, color = "#2563eb")
+                )
+            } else {
+              p <- plotly::plot_ly(
+                data = df,
+                x = ~time_utc,
+                y = ~mean_c,
+                type = "scatter",
+                mode = "lines+markers",
+                text = hover_txt_all,
+                hoverinfo = "text",
+                name = "Mean temperature",
+                line = list(color = "#2563eb", width = 3),
+                marker = list(size = 7, color = "#2563eb")
+              )
+            }
+
+            if (nrow(current_row) > 0) {
+              current_hover <- paste0(
+                "CURRENT FRAME",
+                "<br>Frame: ", sprintf("%03d", current_row$index),
+                "<br>UTC: ", format(current_row$time_utc, "%Y-%m-%d %H:%M:%S", tz = "UTC"),
+                "<br>Mean temperature: ", round(current_row$mean_c, 3), " °C",
+                "<br>File: ", current_row$file
+              )
+
+              p <- plotly::add_trace(
+                p,
+                data = current_row,
+                x = ~time_utc,
+                y = ~mean_c,
+                type = "scatter",
+                mode = "markers",
+                marker = list(
+                  size = 18,
+                  symbol = "circle-open",
+                  color = "#ffffff",
+                  line = list(color = "#f97316", width = 4)
+                ),
+                text = current_hover,
+                hoverinfo = "text",
+                name = "Current image",
+                inherit = FALSE
+              )
+            }
+
+            plotly::layout(
+              p,
+              title = list(
+                text = title_txt,
+                x = 0.02,
+                xanchor = "left",
+                font = list(size = 14, color = "#0f172a")
+              ),
+              font = list(
+                family = "Inter, Arial, sans-serif",
+                color = "#0f172a",
+                size = 11
+              ),
+              xaxis = list(
+                title = list(text = "UTC time", font = list(size = 12, color = "#334155")),
+                range = x_axis_range,
+                autorange = FALSE,
+                showgrid = TRUE,
+                gridcolor = "rgba(148, 163, 184, 0.28)",
+                zeroline = FALSE,
+                linecolor = "rgba(15, 23, 42, 0.45)",
+                tickfont = list(size = 10, color = "#475569")
+              ),
+              yaxis = list(
+                title = list(text = "Mean temperature (°C)", font = list(size = 12, color = "#334155")),
+                range = y_axis_range,
+                autorange = FALSE,
+                showgrid = TRUE,
+                gridcolor = "rgba(148, 163, 184, 0.28)",
+                zeroline = FALSE,
+                linecolor = "rgba(15, 23, 42, 0.45)",
+                tickfont = list(size = 10, color = "#475569")
+              ),
+              margin = list(l = 62, r = 22, t = 50, b = 58),
+              legend = list(
+                orientation = "h",
+                x = 0,
+                y = -0.22,
+                font = list(size = 10, color = "#334155"),
+                bgcolor = "rgba(255,255,255,0.82)"
+              ),
+              hoverlabel = list(
+                bgcolor = "#ffffff",
+                bordercolor = "rgba(15,23,42,0.18)",
+                font = list(color = "#0f172a")
+              ),
+              paper_bgcolor = "#ffffff",
+              plot_bgcolor = "#ffffff"
+            ) %>%
+              plotly::config(
+                displaylogo = FALSE,
+                responsive = TRUE
+              )
+          })
+        } else {
+          output[[paste0("temperature_series_plot_", ii)]] <- renderUI({
+            NULL
+          })
+        }
+
         output[[paste0("map_", ii)]] <- renderLeaflet({
           req(identical(cell_type(ii), "map"))
 
@@ -11773,9 +12613,15 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
           # the first-overlay path that is known to align correctly.
           non_mercator_map_rebuild_version()
 
+          # Reset workspace must also force a new Leaflet widget. Otherwise Shiny can
+          # reuse the previous map_1 widget after removeUI/insertUI and WGS84 may be
+          # measured as a square container.
+          workspace$reset_token
+
           build_view_leaflet(ii)
         })
 
+        outputOptions(output, paste0("temperature_series_plot_", ii), suspendWhenHidden = FALSE)
         outputOptions(output, paste0("map_", ii), suspendWhenHidden = TRUE)
       })
     }
@@ -12133,6 +12979,7 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
     outputOptions(output, "list_files_status_ui", suspendWhenHidden = FALSE)
     outputOptions(output, "lstf_status_inline", suspendWhenHidden = FALSE)
     outputOptions(output, "process_full_status_ui", suspendWhenHidden = FALSE)
+    outputOptions(output, "time_file_close_refresh_ui", suspendWhenHidden = FALSE)
 
     lstf_process_and_load <- function(
     nc_file,
@@ -14385,6 +15232,21 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
       lstf_load_visual_candidate(input$lstf_visual_file_index)
     }, ignoreInit = TRUE)
 
+    observeEvent(input$visual_file_first, {
+      candidates <- lstf_candidates()
+
+      if (is.null(candidates) || nrow(candidates) == 0) {
+        lstf_safe_show_notification("No listed files are available.", type = "warning", duration = 5)
+        return()
+      }
+
+      updateSelectInput(
+        session,
+        "lstf_visual_file_index",
+        selected = "1"
+      )
+    }, ignoreInit = TRUE)
+
     observeEvent(input$visual_file_prev, {
       candidates <- lstf_candidates()
 
@@ -14428,6 +15290,43 @@ mod_goes_lstf_06_python_server <- function(id, str_folder_path_data_raw) {
         session,
         "lstf_visual_file_index",
         selected = as.character(idx)
+      )
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$visual_file_last, {
+      candidates <- lstf_candidates()
+
+      if (is.null(candidates) || nrow(candidates) == 0) {
+        lstf_safe_show_notification("No listed files are available.", type = "warning", duration = 5)
+        return()
+      }
+
+      updateSelectInput(
+        session,
+        "lstf_visual_file_index",
+        selected = as.character(nrow(candidates))
+      )
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$time_file_close_refresh, {
+      session$sendCustomMessage(
+        type = session$ns("close-time-file-panel"),
+        message = list()
+      )
+
+      # Force the stable rebuild path so instances created before PNG processing
+      # receive the current processed image.
+      lstf_schedule_non_mercator_map_rebuild(delay = 0.05)
+
+      session$sendCustomMessage(
+        type = "lstf-free-workspace-refresh",
+        message = list(rootId = session$ns("lstf_free_workspace_root"))
+      )
+
+      lstf_safe_show_notification(
+        "Time/File closed. Open visual instances were refreshed with the current processed image.",
+        type = "message",
+        duration = 4
       )
     }, ignoreInit = TRUE)
 
